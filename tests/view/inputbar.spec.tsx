@@ -1,6 +1,7 @@
 /** InputBar key handling: editing, history, interrupt, exit, and paste. */
 
 import { describe, expect, it, vi } from 'vitest'
+import chalk from 'chalk'
 import { TuiApp } from '../../src/view/renderer.tsx'
 import type { Frame } from '../../src/fold/frames.ts'
 import { noopHandlers, renderApp, settled, state } from '../helpers/render.tsx'
@@ -238,11 +239,34 @@ describe('InputBar key handling', () => {
     stdin.write('\x1b[D')
     stdin.write('b')
     await settled()
-    // The cursor sits just after the inserted character.
-    expect(lastFrame()).toContain('❯ ab█c')
+    // The cursor sits just after the inserted character — over the `c`, not
+    // between it and the `b`: the covered character keeps its place wearing
+    // the caret's fill, so the text itself reads unchanged and the plain
+    // block never appears mid-text.
+    expect(lastFrame()).toContain('❯ abc')
+    expect(lastFrame()).not.toContain('█')
     stdin.write('\r')
     await settled()
     expect(onCommit).toHaveBeenCalledWith('abc')
+  })
+
+  it('covers the character under a mid-text caret with the badge fill', async () => {
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const app = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} />)
+      app.stdin.write('ac')
+      app.stdin.write('\x1b[D')
+      app.stdin.write('b')
+      await settled()
+      // The covered `c` inverts onto the white fill over deep
+      // warm-charcoal; the plain block never appears mid-text.
+      const raw = app.frames.at(-1) ?? ''
+      expect(raw).toContain('\x1b[48;2;255;255;255m\x1b[38;2;34;38;46mc')
+      expect(raw).not.toContain('ab█')
+    } finally {
+      chalk.level = previous
+    }
   })
 
   it('quits on a second Ctrl+C with an empty buffer within a second', async () => {

@@ -628,9 +628,17 @@ export function InputBar({
   const showPlaceholder = value === '' && placeholder !== undefined
   // The wide block caret, steady (no blink). A focused panel (subagent or
   // team — including one entered from the child view) hides it so the
-  // selection highlight stays unambiguous.
+  // selection highlight stays unambiguous. Between characters the caret does
+  // not shove the text apart: it covers the character under it with a
+  // white fill over deep warm-charcoal text. At
+  // the line's end there is nothing to cover, so the plain block rides the
+  // last column.
   const caretVisible = focusMode === 'input' || (focusMode === 'child' && childPromptable)
   const caretCell = <Text>█</Text>
+  const caretAt = (text: string, col: number): React.ReactNode =>
+    col < text.length
+      ? <Text backgroundColor="#ffffff" color="#22262E">{text.slice(col, col + 1)}</Text>
+      : caretCell
   return (
     <Box flexDirection="column">
       {/* The completion menu floats above the box, Claude Code style: an
@@ -679,14 +687,14 @@ export function InputBar({
                 // untinted token, or a command's arguments past the token.
                 const token = tinted ? blue(row.text.slice(0, tokenEnd)) : null
                 const plainBefore = tinted ? row.text.slice(tokenEnd, caretCol) : row.text.slice(0, caretCol)
-                body = <>{token}{plainBefore}{caretCell}{row.text.slice(caretCol)}</>
+                body = <>{token}{plainBefore}{caretAt(row.text, caretCol)}{row.text.slice(caretCol + 1)}</>
               } else {
                 // The caret sits inside (or right at the end of) the blue token.
                 body = (
                   <>
                     {blue(row.text.slice(0, caretCol))}
-                    <Text color="#a5d8ff">{caretCell}</Text>
-                    {blue(row.text.slice(caretCol, tokenEnd))}
+                    {caretAt(row.text, caretCol)}
+                    {blue(row.text.slice(caretCol + 1, tokenEnd))}
                     {row.text.slice(tokenEnd)}
                   </>
                 )
