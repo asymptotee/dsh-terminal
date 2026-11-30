@@ -22,7 +22,7 @@ export const READ_ONLY_CHILD_NOTE = '当前子代理不接受新消息'
 
 /** The main editor's empty-buffer placeholder, shown dim behind the caret;
  *  the first typed character replaces it. */
-export const MAIN_INPUT_PLACEHOLDER = 'Into the Unknown'
+export const MAIN_INPUT_PLACEHOLDER = 'Ask DSH to do anything'
 
 /** Rows the slash completion menu shows before windowing around the selection. */
 const MENU_MAX_ROWS = 8

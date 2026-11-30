@@ -11,16 +11,16 @@ describe('InputBar key handling', () => {
     const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} />)
     await settled()
     // The empty editor carries the standing hint behind the caret.
-    expect(lastFrame()).toContain('❯ █Into the Unknown')
+    expect(lastFrame()).toContain('❯ █Ask DSH to do anything')
     // The first typed character replaces it, and clearing the buffer
     // (Ctrl+C with content) brings it back.
     stdin.write('hi')
     await settled()
     expect(lastFrame()).toContain('❯ hi█')
-    expect(lastFrame()).not.toContain('Into the Unknown')
+    expect(lastFrame()).not.toContain('Ask DSH to do anything')
     stdin.write('\x03')
     await settled()
-    expect(lastFrame()).toContain('❯ █Into the Unknown')
+    expect(lastFrame()).toContain('❯ █Ask DSH to do anything')
   })
 
   it('swallows a ctrl combo instead of typing its letter', async () => {
