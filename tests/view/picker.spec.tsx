@@ -48,15 +48,16 @@ describe('picker popup layouts', () => {
     expect(frame).toContain('high')
     expect(frame).toContain('The default balance for most tasks.')
     expect(frame).toContain('←/→ to adjust · Enter to confirm · Esc to cancel')
-    // Above the editor row.
+    // A standing bottom panel: the input box yields (no editor row at all),
+    // the picker content sits in the bottom region, and the cap rule is the
+    // takeover family's plain full-width rule.
     const rows = frame.split('\n')
-    expect(rows.findIndex(row => row.includes('Effort'))).toBeLessThan(rows.findIndex(row => row.includes('❯')))
-    // Two erased rows sit above the cap rule: the popup hides the transcript
-    // lines it would otherwise crowd instead of touching the body text.
-    const ruleRow = rows.findIndex(row => row.includes('▔'))
-    expect(ruleRow).toBeGreaterThan(1)
-    expect(rows[ruleRow - 1]).toBe('')
-    expect(rows[ruleRow - 2]).toBe('')
+    expect(rows.findIndex(row => row.includes('Effort'))).toBeGreaterThan(-1)
+    expect(frame).not.toContain('❯')
+    expect(frame).not.toContain('Ask DSH')
+    expect(rows.findIndex(row => row.includes('────'))).toBeGreaterThan(-1)
+    // The panel trails the hint row as its last content.
+    expect(rows.findIndex(row => row.includes('Esc to cancel'))).toBeGreaterThan(rows.findIndex(row => row.includes('Effort')))
   })
 
   it('renders a list with the current choice marked and the focused description', () => {
@@ -150,10 +151,12 @@ describe('picker key routing', () => {
     stdin.write('\x1b')
     await settled()
     expect(handlers.onPickerCancel).toHaveBeenCalledTimes(1)
-    // Typed characters are swallowed: the editor buffer underneath stays empty.
+    // Typed characters are swallowed: the editor buffer underneath stays
+    // empty — and the box itself is yielded while the picker owns the
+    // bottom, so no caret row shows at all.
     stdin.write('x')
     await settled()
-    expect(lastFrame()).toContain('❯ █')
+    expect(lastFrame()).not.toContain('❯')
     expect(handlers.onCommit).not.toHaveBeenCalled()
   })
 })

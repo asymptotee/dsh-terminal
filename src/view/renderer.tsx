@@ -53,7 +53,7 @@ import { JobDetail, JobsList, SubagentPanel, TeamPanel, WorkflowPanel } from './
 import { EpisodeRow, episodeRowHeight, FrameRow, frameKey, isFoldableCall, isLiveThinking, isReasoningOnly, isRunningCall, PlanDocument, planMarkdownOf } from './transcript.tsx'
 import type { EpisodePart } from './transcript.tsx'
 import { wrapToWidth } from './text-helpers.ts'
-import { InputBar, READ_ONLY_CHILD_NOTE } from './input-bar.tsx'
+import { InputBar, PickerPopup, READ_ONLY_CHILD_NOTE } from './input-bar.tsx'
 import { useTerminalSize } from './use-terminal.ts'
 
 // The renderer's public type surface and text helpers, re-exported from here so
@@ -1091,6 +1091,12 @@ export function TuiApp({
              footer's jobs segment, its rows lead to the detail, and Esc
              closes it back to the blue segment. */
           <JobsList view={view.jobsList} />
+        ) : view?.picker !== undefined ? (
+          /* A picker popup owns the region like the rest: the input box
+             yields (the bar stays mounted to route the picker's keys), and
+             the panel stands at the screen bottom instead of floating over
+             the transcript. */
+          <PickerPopup picker={view.picker} width={columns} />
         ) : (
           <>
             {/* The read-only child's identity now rides its own input box's

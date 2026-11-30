@@ -629,6 +629,10 @@ export function InputBar({
   // standing facts, so no duplicate footer line. The Background list takes
   // the region the same way while it is open.
   if (jobDetailOpen || focusMode === 'jobList') return <Box />
+  // A picker popup owns the screen bottom the way the approval question
+  // does: the box (and its footer) yield their rows — the panel renders in
+  // the chrome band below, and the bar stays mounted to route its keys.
+  if (picker !== undefined) return <Box />
   // A pending ask_user_question owns the screen bottom: the bar renders
   // nothing (the QuestionPanel takes its rows in the chrome band) while still
   // routing the question's keys through the handler above.
@@ -692,10 +696,11 @@ export function InputBar({
       {/* The completion menu floats above the box, Claude Code style: an
           absolute overlay painted over the transcript's bottom rows, so the
           transcript content, the input box, and the footer all hold their
-          rows — opening the menu never reflows anything. The effort picker
-          floats the same way; the two never open together (the picker owns
-          the keys, so the buffer never reaches the menu's prefix rule). */}
-      {picker !== undefined ? <PickerPopup picker={picker} width={width} /> : null}
+          rows — opening the menu never reflows anything. A picker no longer
+          floats: it owns the screen bottom (see the early return above) and
+          renders in the chrome band; the two never open together (the
+          picker owns the keys, so the buffer never reaches the menu's
+          prefix rule). */}
       {menuOpen ? <CommandMenu items={menuMatches} selected={menuSelected} width={width} /> : null}
       {topRule}
       {showPlaceholder
@@ -851,10 +856,6 @@ const PICKER_LIST_MAX_ROWS = 8
  *  the popup's own rule rather than hugging the terminal edge. */
 const PICKER_INDENT = '    '
 
-/** Rows the effort popup renders: rule, title, blank, ends, track, labels,
- *  [blank + description], blank, hint. */
-const EFFORT_POPUP_BASE_ROWS = 8
-
 /**
  * The effort picker popup: a scale of the route's disclosed levels. Its own
  * component, deliberately not shared with the route list — the two layouts
@@ -923,22 +924,17 @@ function EffortPickerPopup({ picker, width }: {
     )
   })
   const hint = '←/→ to adjust · Enter to confirm · Esc to cancel'
-  // The selected level's description floats under the scale — one centered
-  // dim line, truncated to the popup width; levels that disclose none drop
-  // the row entirely (the overlay's row count follows).
+  // The selected level's description sits under the scale — one centered
+  // dim line, truncated to the panel width; levels that disclose none drop
+  // the row entirely (the panel's row count follows). The description keeps
+  // one blank row of breathing room under the level names.
   const rawDescription = options[clampedSelected]?.description
   const description = rawDescription === undefined || rawDescription === ''
     ? undefined
     : truncateToWidth(rawDescription, Math.max(0, width - 4))
-  // Two blank rows above the rule hide the transcript lines the popup would
-  // otherwise crowd; the description keeps one blank row of breathing room
-  // under the level names.
-  const rowCount = EFFORT_POPUP_BASE_ROWS + 2 + (description === undefined ? 0 : 2)
   return (
-    <Box position="absolute" top={-rowCount} left={0} right={0} flexDirection="column">
-      <Text>{' '.repeat(width)}</Text>
-      <Text>{' '.repeat(width)}</Text>
-      <Text color="#a5d8ff">{'▔'.repeat(width)}</Text>
+    <Box flexDirection="column" marginBottom={1}>
+      <Text color="#a5d8ff">{'─'.repeat(width)}</Text>
       <Text color="#ffffff">{`${PICKER_INDENT}${picker.title}`}{pad(stringWidth(PICKER_INDENT) + stringWidth(picker.title))}</Text>
       <Text>{' '.repeat(width)}</Text>
       <Text>
@@ -993,16 +989,11 @@ function ModelPickerPopup({ picker, width }: {
   const description = focused?.description === undefined || focused.description === ''
     ? undefined
     : truncateToWidth(focused.description, Math.max(0, width - 4))
-  const listRows = visible.length + (hiddenBefore > 0 ? 1 : 0) + (hiddenAfter > 0 ? 1 : 0)
-  // Rows: two erased, rule, title, blank, the list, [blank + description],
-  // blank, hint.
-  const rowCount = 7 + listRows + (description === undefined ? 0 : 2)
+  // Rows: rule, title, blank, the list, [blank + description], blank, hint.
   const hint = '↑/↓ to move · Enter to confirm · Esc to cancel'
   return (
-    <Box position="absolute" top={-rowCount} left={0} right={0} flexDirection="column">
-      <Text>{' '.repeat(width)}</Text>
-      <Text>{' '.repeat(width)}</Text>
-      <Text color="#a5d8ff">{'▔'.repeat(width)}</Text>
+    <Box flexDirection="column" marginBottom={1}>
+      <Text color="#a5d8ff">{'─'.repeat(width)}</Text>
       <Text color="#ffffff">{`${PICKER_INDENT}${picker.title}`}{pad(stringWidth(PICKER_INDENT) + stringWidth(picker.title))}</Text>
       <Text>{' '.repeat(width)}</Text>
       {hiddenBefore > 0
@@ -1053,8 +1044,8 @@ function ModelPickerPopup({ picker, width }: {
   )
 }
 
-/** Dispatch to the popup the request's layout calls for. */
-function PickerPopup({ picker, width }: {
+/** Dispatch to the panel the request's layout calls for. */
+export function PickerPopup({ picker, width }: {
   picker: PickerPopupView
   width: number
 }): React.JSX.Element {
