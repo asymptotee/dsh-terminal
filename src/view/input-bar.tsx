@@ -13,8 +13,8 @@ import type { ScrollAction } from './terminal.ts'
 import { clickFromInput, containsMouseReport, moveFromInput, wheelDeltaFromInput } from './terminal.ts'
 import type { ClickPosition } from './terminal.ts'
 import type { CommandInfo, InputHandlers, PickerPopupView, StatusInfo } from './view-types.ts'
-import { padToWidth, titledRule, truncateToWidth } from './text-helpers.ts'
-import { useTerminalWidth } from './use-terminal.ts'
+import { padToWidth, titledRule, truncateToWidth, wrapToWidth } from './text-helpers.ts'
+import { useTerminalSize, useTerminalWidth } from './use-terminal.ts'
 import { StatusBar } from './chrome.tsx'
 
 /** The dim note a read-only child's box shows where the editor would be. */
@@ -520,6 +520,53 @@ export function InputBar({
   const cursorLine = beforeCursor.split('\n').length - 1
   const cursorColumn = beforeCursor.length - beforeCursor.lastIndexOf('\n') - 1
   const width = useTerminalWidth()
+  // The buffer's physical rows: every logical line wraps at the editor's own
+  // budget (the terminal width minus the two-column prompt indent), so a
+  // wrapped continuation aligns under the line's first content column
+  // exactly like an explicit newline's continuation does. Row positions are
+  // tracked in logical characters, so the caret maps onto the wrapped rows
+  // however wide the characters are.
+  const rowBudget = Math.max(1, width - 2)
+  type BufferRow = { text: string; line: number; start: number }
+  const bufferRows: BufferRow[] = []
+  const lineStarts: number[][] = []
+  for (const [lineIndex, line] of lines.entries()) {
+    const starts: number[] = []
+    let consumed = 0
+    for (const wrapped of wrapToWidth(line, rowBudget)) {
+      starts.push(consumed)
+      bufferRows.push({ text: wrapped, line: lineIndex, start: consumed })
+      consumed += wrapped.length
+    }
+    lineStarts.push(starts)
+  }
+  // The caret's physical row and column within it.
+  let caretRow = 0
+  let caretColumnInRow = 0
+  {
+    const starts = lineStarts[cursorLine] ?? [0]
+    let index = 0
+    while (index < starts.length - 1 && cursorColumn >= starts[index + 1]!) index += 1
+    caretRow = bufferRows.findIndex(row => row.line === cursorLine && row.start === starts[index])
+    caretColumnInRow = cursorColumn - starts[index]!
+  }
+  // The box caps at a fraction of the viewport: a pasted wall of text cannot
+  // grow the box until it eats the transcript window (or pushes the frame
+  // rules off the screen). Past the cap the box becomes a window over the
+  // buffer that always keeps the caret row on screen, preferring the tail;
+  // a dim hint row counts the rows above.
+  const { rows: termRows } = useTerminalSize()
+  const boxCap = Math.min(10, Math.max(3, Math.floor(termRows * 0.4)))
+  let hiddenAbove = 0
+  let visibleRows = bufferRows
+  if (bufferRows.length > boxCap) {
+    const visibleCount = boxCap - 1
+    const end = Math.min(bufferRows.length, Math.max(caretRow + 1, visibleCount))
+    const start = Math.max(0, Math.min(end - visibleCount, caretRow))
+    visibleRows = bufferRows.slice(start, start + visibleCount)
+    hiddenAbove = start
+  }
+  const caretRowVisible = caretRow - hiddenAbove
   // The slash menu's live derivation off the rendered buffer; the selection is
   // clamped so a shrinking filter never points past the last match.
   const menuMatches = commandMatchesFor(value)
@@ -601,50 +648,62 @@ export function InputBar({
             ❯ {caretVisible ? caretCell : null}<Text dimColor>{truncateToWidth(placeholder ?? '', Math.max(0, width - 2))}</Text>
           </Text>
         )
-        : lines.map((line, index) => {
-          const hasCaret = caretVisible && index === cursorLine
-          // The command token (the `/name`, up to the first whitespace) wears
-          // the shared light blue once it completes a registered command's
-          // name — an unfinished prefix or an unknown name stays body-colored,
-          // and the arguments always do. Only the buffer's first line can
-          // carry the token (a name never spans a newline). The caret takes
-          // the tint of the segment it sits in; the ❯ marker stays outside.
-          const tokenEnd = commandInput && index === 0 ? (/\s/.exec(line)?.index ?? line.length) : -1
-          const tinted = tokenEnd >= 0 && commands.some(command => line.slice(1, tokenEnd) === command.name)
-          const blue = (node: React.ReactNode): React.ReactNode => (
-            node === '' || node === null ? null : <Text color="#a5d8ff">{node}</Text>
-          )
-          let body: React.ReactNode
-          if (!hasCaret) {
-            body = tinted
-              ? <>{blue(line.slice(0, tokenEnd))}{line.slice(tokenEnd)}</>
-              : line
-          } else if (!tinted || cursorColumn > tokenEnd) {
-            // The caret sits in the body-colored stretch: a plain line, an
-            // untinted token, or a command's arguments past the token.
-            const token = tinted ? blue(line.slice(0, tokenEnd)) : null
-            const plainBefore = tinted ? line.slice(tokenEnd, cursorColumn) : line.slice(0, cursorColumn)
-            body = <>{token}{plainBefore}{caretCell}{line.slice(cursorColumn)}</>
-          } else {
-            // The caret sits inside (or right at the end of) the blue token.
-            body = (
-              <>
-                {blue(line.slice(0, cursorColumn))}
-                <Text color="#a5d8ff">{caretCell}</Text>
-                {blue(line.slice(cursorColumn, tokenEnd))}
-                {line.slice(tokenEnd)}
-              </>
-            )
-          }
-          return (
-            <Text key={index}>
-              {/* The prompt marker leads the first line in the body color; later
-                  lines indent two columns so every line's text aligns. */}
-              {index === 0 ? <Text>❯ </Text> : '  '}
-              {body}
-            </Text>
-          )
-        })}
+        : (
+          <>
+            {hiddenAbove > 0 ? <Text dimColor>  … {hiddenAbove} rows above</Text> : null}
+            {visibleRows.map((row, index) => {
+              const isPromptRow = row.line === 0 && row.start === 0
+              const isCaretRow = caretVisible && index === caretRowVisible
+              const caretCol = isCaretRow ? caretColumnInRow : -1
+              // The command token (the `/name`, up to the first whitespace) wears
+              // the shared light blue once it completes a registered command's
+              // name — an unfinished prefix or an unknown name stays body-colored,
+              // and the arguments always do. Only the buffer's first line can
+              // carry the token (a name never spans a newline); the token is
+              // short, so it lives on the prompt row. The caret takes the tint
+              // of the segment it sits in; the ❯ marker stays outside.
+              const line0 = lines[0] ?? ''
+              const tokenEndLogical = isPromptRow && commandInput ? (/\s/.exec(line0)?.index ?? line0.length) : -1
+              const tokenEnd = tokenEndLogical >= 0 ? Math.min(tokenEndLogical - row.start, row.text.length) : -1
+              const tinted = tokenEnd > 0 && commands.some(command => line0.slice(1, tokenEndLogical) === command.name)
+              const blue = (node: React.ReactNode): React.ReactNode => (
+                node === '' || node === null ? null : <Text color="#a5d8ff">{node}</Text>
+              )
+              let body: React.ReactNode
+              if (!isCaretRow) {
+                body = tinted
+                  ? <>{blue(row.text.slice(0, tokenEnd))}{row.text.slice(tokenEnd)}</>
+                  : row.text
+              } else if (!tinted || caretCol > tokenEnd) {
+                // The caret sits in the body-colored stretch: a plain row, an
+                // untinted token, or a command's arguments past the token.
+                const token = tinted ? blue(row.text.slice(0, tokenEnd)) : null
+                const plainBefore = tinted ? row.text.slice(tokenEnd, caretCol) : row.text.slice(0, caretCol)
+                body = <>{token}{plainBefore}{caretCell}{row.text.slice(caretCol)}</>
+              } else {
+                // The caret sits inside (or right at the end of) the blue token.
+                body = (
+                  <>
+                    {blue(row.text.slice(0, caretCol))}
+                    <Text color="#a5d8ff">{caretCell}</Text>
+                    {blue(row.text.slice(caretCol, tokenEnd))}
+                    {row.text.slice(tokenEnd)}
+                  </>
+                )
+              }
+              return (
+                <Text key={`${row.line}:${row.start}`}>
+                  {/* The prompt marker leads the first row in the body color;
+                      every other row — wrapped or newline'd — indents two
+                      columns so all the text aligns under the prompt's first
+                      content column. */}
+                  {isPromptRow ? <Text>❯ </Text> : '  '}
+                  {body}
+                </Text>
+              )
+            })}
+          </>
+        )}
       {rule}
       <StatusBar status={status} {...(statusHint === undefined ? {} : { hint: statusHint })} />
     </Box>

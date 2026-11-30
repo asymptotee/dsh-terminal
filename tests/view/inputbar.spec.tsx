@@ -35,6 +35,49 @@ describe('InputBar key handling', () => {
     expect(lastFrame()).not.toContain('hio')
   })
 
+  it('aligns a soft-wrapped continuation under the prompt content column', async () => {
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} />)
+    // One logical line longer than the 100-column test terminal: ink no
+    // longer wraps it at column 0 — the editor pre-wraps it and every
+    // continuation row indents two columns, aligning under the text after
+    // the `❯ ` prompt.
+    stdin.write('echo ' + 'a'.repeat(110))
+    await settled()
+    const rows = (lastFrame() ?? '').split('\n')
+    const prompt = rows.findIndex(row => row.startsWith('❯ echo '))
+    expect(prompt).toBeGreaterThan(-1)
+    const continuation = rows[prompt + 1] ?? ''
+    expect(continuation.startsWith('  a')).toBe(true)
+    // The caret rides the wrapped row's end.
+    expect(continuation).toContain('█')
+  })
+
+  it('caps the box instead of eating the screen on a wall of lines', async () => {
+    const { lastFrame, stdin } = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={noopHandlers()}
+        view={{ status: { model: 'test-model', cwd: '/w', mode: 'auto' } }}
+        viewportRows={20}
+      />,
+    )
+    for (let index = 0; index < 18; index++) {
+      stdin.write(`line number ${index}`)
+      stdin.write('\x0a')
+    }
+    await settled(100)
+    const frame = lastFrame() ?? ''
+    // The box windows the buffer around the caret (the tail while typing):
+    // a dim hint counts the rows above, and the frame rules and footer
+    // survive — the box never grows past the screen.
+    expect(frame).toContain('… 11 rows above')
+    expect(frame).toContain('line number 17')
+    expect(frame).not.toContain('line number 0\n')
+    const rows = frame.split('\n')
+    expect(rows.filter(row => row.includes('─')).length).toBeGreaterThanOrEqual(2)
+    expect(frame).toContain('test-model')
+  })
+
   it('types characters at the cursor and commits on Enter', async () => {
     const onCommit = vi.fn()
     const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)

@@ -955,7 +955,7 @@ export function TuiApp({
           minHeight (margin 0), while a frames transcript parks above the
           window — it appears bottom-anchored directly instead of flashing
           top-aligned and jumping down when the measure pass lands. */}
-      <Box ref={windowRef} flexGrow={1} minHeight={3} overflow="hidden" flexDirection="column">
+      <Box ref={windowRef} flexGrow={1} flexShrink={1} minHeight={3} overflow="hidden" flexDirection="column">
         <Box
           ref={contentRef}
           flexDirection="column"
