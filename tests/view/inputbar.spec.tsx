@@ -232,6 +232,94 @@ describe('InputBar key handling', () => {
     expect(lastFrame()).toContain('❯ second█')
   })
 
+  it('moves the caret between buffer lines before touching history', async () => {
+    const onCommit = vi.fn()
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)
+    stdin.write('one')
+    stdin.write('\x0a')
+    stdin.write('three')
+    await settled()
+    // ↑ from the second line's end lands on the first line, the column
+    // clamped to its end; typing inserts there.
+    stdin.write('\x1b[A')
+    stdin.write('X')
+    await settled()
+    expect(lastFrame()).toContain('oneX')
+    // ↓ returns to the second line, the column carried over from the first
+    // (4) — the insert lands mid-word, exactly where the column says.
+    stdin.write('\x1b[B')
+    stdin.write('Y')
+    await settled()
+    expect(lastFrame()).toContain('threYe')
+    stdin.write('\r')
+    await settled()
+    expect(onCommit).toHaveBeenCalledWith('oneX\nthreYe')
+  })
+
+  it('moves the caret across a wrapped line\'s display rows', async () => {
+    const onCommit = vi.fn()
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)
+    // One long logical line — pasted without newlines — wrapping to two
+    // display rows at the 100-column test terminal: ↑ walks the caret up a
+    // display row, not into history.
+    const long = 'x'.repeat(110)
+    stdin.write(long)
+    await settled()
+    stdin.write('\x1b[A')
+    stdin.write('Y')
+    await settled()
+    // The caret rode the second row's end (column 10) up to the first row's
+    // column 10; the insert lands there, mid-row.
+    const rows = (lastFrame() ?? '').split('\n').filter(row => row.includes('x'))
+    expect(rows.length).toBe(2)
+    expect(rows[0]).toContain('Y')
+    stdin.write('\r')
+    await settled()
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    const committed = onCommit.mock.calls[0]?.[0] ?? ''
+    expect(committed.startsWith('x'.repeat(12) + 'Y')).toBe(true)
+  })
+
+  it("clamps the caret column when the target line is shorter", async () => {
+    const onCommit = vi.fn()
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)
+    stdin.write('ab')
+    stdin.write('\x0a')
+    stdin.write('longer')
+    await settled()
+    // Column 6 on the 2-column line above clamps to its end (2), so the
+    // insert appends.
+    stdin.write('\x1b[A')
+    stdin.write('X')
+    await settled()
+    expect(lastFrame()).toContain('abX')
+    stdin.write('\r')
+    await settled()
+    expect(onCommit).toHaveBeenCalledWith('abX\nlonger')
+  })
+
+  it('reaches history only from the first line of a multiline buffer', async () => {
+    const onCommit = vi.fn()
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)
+    stdin.write('first entry')
+    stdin.write('\r')
+    await settled()
+    expect(onCommit).toHaveBeenCalledWith('first entry')
+    stdin.write('a')
+    stdin.write('\x0a')
+    stdin.write('b')
+    await settled()
+    // One up walks to the first line; the second, finding no line above,
+    // recalls the history entry.
+    stdin.write('\x1b[A')
+    await settled()
+    expect(lastFrame()).toContain('a')
+    stdin.write('\x1b[A')
+    await settled()
+    expect(lastFrame()).toContain('first entry')
+    expect(lastFrame()).not.toContain('a\nb')
+  })
+
   it('moves the cursor and edits mid-buffer', async () => {
     const onCommit = vi.fn()
     const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)

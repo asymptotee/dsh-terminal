@@ -451,7 +451,54 @@ export function InputBar({
       return
     }
     const history = historyRef.current
+    // The arrows move the caret between the buffer's DISPLAY rows before
+    // touching history: a wrapped line's continuations count as rows too,
+    // so a pasted wall of text (one long logical line, several physical
+    // rows) walks row by row exactly like a newline'd buffer. The column is
+    // preserved, clamped to the target row's end. While actively browsing
+    // history the arrows keep browsing; caret movement only happens from the
+    // live edit state.
+    const moveCaretRow = (delta: -1 | 1): boolean => {
+      // The physical rows, rebuilt exactly the way the renderer lays them
+      // out: every logical line wraps at the editor budget.
+      const rowBudget = Math.max(1, width - 2)
+      const logical = value.split('\n')
+      type Row = { line: number; start: number; text: string }
+      const rows: Row[] = []
+      const lineStarts: number[][] = []
+      for (const [lineIndex, text] of logical.entries()) {
+        const starts: number[] = []
+        let consumed = 0
+        for (const wrapped of wrapToWidth(text, rowBudget)) {
+          starts.push(consumed)
+          rows.push({ line: lineIndex, start: consumed, text: wrapped })
+          consumed += wrapped.length
+        }
+        lineStarts.push(starts)
+      }
+      if (rows.length <= 1) return false
+      // The caret's physical row and column within it.
+      const before = value.slice(0, cursor)
+      const caretLine = before.split('\n').length - 1
+      const caretColumn = before.length - before.lastIndexOf('\n') - 1
+      let rowsBefore = 0
+      for (let index = 0; index < caretLine; index++) rowsBefore += lineStarts[index]!.length
+      const starts = lineStarts[caretLine] ?? [0]
+      let within = 0
+      while (within < starts.length - 1 && caretColumn >= starts[within + 1]!) within += 1
+      const caretRow = rowsBefore + within
+      const caretColumnInRow = caretColumn - starts[within]!
+      const target = caretRow + delta
+      if (target < 0 || target >= rows.length) return false
+      const row = rows[target]!
+      const column = Math.min(caretColumnInRow, row.text.length)
+      let position = 0
+      for (let index = 0; index < row.line; index++) position += logical[index]!.length + 1
+      setBuffer({ value, cursor: position + row.start + column })
+      return true
+    }
     if (key.upArrow) {
+      if (historyIndex < 0 && moveCaretRow(-1)) return
       if (history.length === 0) return
       const next = historyIndex < 0 ? history.length - 1 : Math.max(0, historyIndex - 1)
       setHistoryIndex(next)
@@ -467,6 +514,7 @@ export function InputBar({
       return
     }
     if (key.downArrow) {
+      if (historyIndex < 0 && moveCaretRow(1)) return
       if (historyIndex < 0) {
         // An empty editor's `↓` enters the subagent panel when it has rows.
         if (value === '' && panelAvailable) handlers.onPanelOpen()
