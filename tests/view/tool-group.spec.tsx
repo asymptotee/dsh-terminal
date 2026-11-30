@@ -317,6 +317,38 @@ it('keeps the concluding step in one row while its answer streams', () => {
     }
   })
 
+it('lands a long wrapped invocation in one paint too', async () => {
+    // The invocation is never clamped anymore: a long command wraps across
+    // rows, and the pre-paint mirror must count those rows exactly (the
+    // callLineRows helper) — one ink write per click proves the staged delta
+    // matched the painted geometry.
+    const fillers: Frame[] = Array.from({ length: 30 }, (_, i) => ({
+      kind: 'assistant', seq: 100 + i, turn: 1, step: 1, text: `filler ${i}`, streaming: false,
+    }))
+    const longCmd = 'echo ' + 'y'.repeat(120)
+    const frames: Frame[] = [...fillers, reasoningOnly(1, 'thought text here', 12), bash('c1', longCmd, 'line1\nline2')]
+    const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={30} />)
+    await settled(80)
+    const before = app.lastFrame().split('\n')
+    const row = before.findIndex(line => line.includes('Thought for 12s'))
+
+    const expandCount = app.frames.length
+    app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+    await settled(160)
+    expect(app.frames.length - expandCount).toBe(1)
+    // The call line wraps: its content spans several physical rows.
+    const wrapped = app.lastFrame().split('\n').filter(line => line.includes('y'))
+    expect(wrapped.length).toBeGreaterThan(1)
+
+    const afterExpand = app.lastFrame().split('\n')
+    const cardRow = afterExpand.findIndex(line => line.includes('Bash('))
+    const collapseCount = app.frames.length
+    app.stdin.write(`\x1b[<0;3;${cardRow + 1}M`)
+    await settled(160)
+    expect(app.frames.length - collapseCount).toBe(1)
+    expect(app.lastFrame()).toContain('Thought for 12s')
+  })
+
 it('lands the expand and the collapse in one paint each', async () => {
     // The reported flash: at the live bottom, clicking an episode made the
     // block jump and settle — the scroll correction landed a frame after the
@@ -603,7 +635,7 @@ describe('EpisodeRow', () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'first idea\nsecond idea', startedAt: 0, seconds: 2 }, live: true },
           { kind: 'tool', frame: bash('c1', 'npm test', 'all passed'), running: false },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -625,7 +657,7 @@ it('shows the settled reasoning whole when the episode is opened', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'first idea\nsecond idea', startedAt: 0, seconds: 2 }, live: false },
           { kind: 'tool', frame: bash('c1', 'npm test', 'all passed'), running: false },
         ]}
-        expandedOutput={false}
+       
         expanded
         hovered={false}
       />,
@@ -647,7 +679,7 @@ it('shows the command being executed under the collapsed header', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'now the tests', startedAt: 0, seconds: 2 }, live: false },
           { kind: 'tool', frame: pendingBash('c2', 'npm test'), running: true },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -672,7 +704,7 @@ it('shows the command being executed under the collapsed header', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'checking', startedAt: 0, seconds: 1 }, live: false },
           { kind: 'tool', frame: pendingBash('c3', 'cd /work; npm test'), running: true },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -691,7 +723,7 @@ it('carries the working dot while the episode is still running', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'checking', startedAt: 0, seconds: 1 }, live: false },
           { kind: 'tool', frame: pendingBash('c4', 'npm test'), running: true },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -713,7 +745,7 @@ it('aligns the settled row with the body text, not the left edge', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'checked', startedAt: 0, seconds: 1 }, live: false },
           { kind: 'tool', frame: bash('c5', 'npm test', 'ok'), running: false },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -731,7 +763,7 @@ it('drops the dot once the episode settles', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'checked', startedAt: 0, seconds: 1 }, live: false },
           { kind: 'tool', frame: bash('c5', 'npm test', 'ok'), running: false },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -751,7 +783,7 @@ it('counts the call once it finishes', async () => {
           { kind: 'thinking', seq: 1, thinking: { text: 'now the tests', startedAt: 0, seconds: 2 }, live: false },
           { kind: 'tool', frame: bash('c2', 'npm test', 'all passed'), running: false },
         ]}
-        expandedOutput={false}
+       
         expanded={false}
         hovered={false}
       />,
@@ -764,12 +796,12 @@ it('counts the call once it finishes', async () => {
 
 it('registers its element so the renderer can measure the target', () => {
     const ref = vi.fn()
-    renderApp(<EpisodeRow parts={parts()} expandedOutput={false} expanded={false} hovered={false} blockRef={ref} />)
+    renderApp(<EpisodeRow parts={parts()} expanded={false} hovered={false} blockRef={ref} />)
     expect(ref.mock.calls.some(call => call[0] != null)).toBe(true)
   })
 
   it('reveals the reasoning and the member cards together on expand', async () => {
-    const { lastFrame } = renderApp(<EpisodeRow parts={parts()} expandedOutput={false} expanded hovered={false} />)
+    const { lastFrame } = renderApp(<EpisodeRow parts={parts()} expanded hovered={false} />)
     await settled()
     const frame = lastFrame() ?? ''
     expect(frame).not.toContain('Thought for 2s, ran')
@@ -787,7 +819,7 @@ it('registers its element so the renderer can measure the target', () => {
     chalk.level = 3
     try {
       const raw = renderRaw(
-        <EpisodeRow parts={parts()} expandedOutput={false} expanded hovered={false} />,
+        <EpisodeRow parts={parts()} expanded hovered={false} />,
       )
       // The band's own color, then a full run of spaces before it closes: the
       // content is short, so only the background fill can produce that run.
@@ -804,7 +836,7 @@ it('registers its element so the renderer can measure the target', () => {
   })
 
   it('drops the dim under the pointer', async () => {
-    const dim = renderApp(<EpisodeRow parts={parts()} expandedOutput={false} expanded={false} hovered={false} />)
+    const dim = renderApp(<EpisodeRow parts={parts()} expanded={false} hovered={false} />)
     await settled()
     const plain = dim.lastFrame() ?? ''
     expect(plain).toContain('Thought for 2s, ran 1 shell command')

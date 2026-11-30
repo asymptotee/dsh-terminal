@@ -121,7 +121,7 @@ it('parks the transcript off-window before the first measurement (no top-aligned
     expect(frame).not.toContain('[<64')
   })
 
-  it('expands every transcript tool output on ctrl+o, not just the latest frame', async () => {
+  it('shows every transcript tool output line from the start', async () => {
     const output = Array.from({ length: 10 }, (_, i) => `o${i}`).join('\n')
     const frames: Frame[] = [
       {
@@ -137,14 +137,12 @@ it('parks the transcript off-window before the first measurement (no top-aligned
       viewportRows={40}
     />)
     await settled()
-    // The settled shell call starts folded; ctrl+o governs truncation inside
-    // the revealed card, so the run has to be open for the assertion to mean
-    // anything.
+    // The settled shell call starts folded; opening the run reveals the whole
+    // card — output is never truncated, no ctrl+o needed.
     expect(await openShellRun(app)).toBe(true)
-    expect(app.lastFrame()).not.toContain('o9')
-    app.stdin.write('\x0f')
-    await settled()
+    expect(app.lastFrame()).toContain('o0')
     expect(app.lastFrame()).toContain('o9')
+    expect(app.lastFrame()).not.toContain('more lines')
   })
 
   it('caps the standing plan with a hint for the elided todos', () => {

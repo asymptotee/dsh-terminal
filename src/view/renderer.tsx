@@ -348,7 +348,6 @@ export function TuiApp({
   /** All-completed task-board linger override for tests; production keeps the constant. */
   completedLingerMs?: number
 }): React.JSX.Element {
-  const [expandedOutput, setExpandedOutput] = useState(false)
   // One-way latch: the welcome splash disappears as soon as typing starts and
   // never returns for the rest of this session.
   const [welcomeDismissed, setWelcomeDismissed] = useState(false)
@@ -788,15 +787,15 @@ export function TuiApp({
     // settling (most visible at the live bottom, where the whole window
     // re-anchors). The open height is measured; the closed height is computed
     // the way the component lays itself out. Shapes the mirror cannot cover
-    // (ctrl+o widening) fall back to the post-commit measure and its one-frame
-    // cost rather than staging a wrong number.
+    // (a card the mirror does not cover) fall back to the post-commit measure
+    // and its one-frame cost rather than staging a wrong number.
     if (row.kind === 'episode') {
       const measured = blockHeights.current.get(scoped)
       const closing = groupsExpanded.has(scoped)
       const openHeight = closing
         ? (measured !== undefined && measured > 1 ? measured : undefined)
-        : episodeRowHeight(row.parts, true, expandedOutput, columns)
-      const closedHeight = episodeRowHeight(row.parts, false, expandedOutput, columns)
+        : episodeRowHeight(row.parts, true, columns)
+      const closedHeight = episodeRowHeight(row.parts, false, columns)
       if (openHeight !== undefined && closedHeight !== undefined) {
         // Expanding grows the content by (open − closed), collapsing shrinks
         // by the same amount: the sign follows the direction of the swap.
@@ -884,7 +883,6 @@ export function TuiApp({
           ? (
             <EpisodeRow
               parts={row.parts}
-              expandedOutput={expandedOutput}
               expanded={groupsExpanded.has(scoped)}
               hovered={hoveredRow === scoped}
               blockRef={blockElRef(scoped)}
@@ -893,7 +891,6 @@ export function TuiApp({
           : (
               <FrameRow
                 frame={row.frame}
-                expandedOutput={expandedOutput}
                 approvalCallId={approvalOverlay?.callId}
                 thinkingExpanded={thinkingExpanded.has(scoped)}
                 thinkingHovered={hoveredRow === scoped}
@@ -1013,7 +1010,6 @@ export function TuiApp({
           handlers={handlers}
           approvalPending={approvalOverlay !== undefined}
           approvalSelected={approvalIndex}
-          onToggleExpand={() => { setExpandedOutput(current => !current) }}
           onApprovalSelect={onApprovalSelect}
           onScroll={dispatch}
           onClick={handleTranscriptClick}

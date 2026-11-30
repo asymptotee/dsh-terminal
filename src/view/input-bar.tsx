@@ -35,7 +35,6 @@ export function InputBar({
   handlers,
   approvalPending,
   approvalSelected,
-  onToggleExpand,
   onApprovalSelect,
   onScroll,
   onClick,
@@ -69,8 +68,6 @@ export function InputBar({
   approvalPending: boolean
   /** The arrow-selected approval option, committed by Enter. */
   approvalSelected: number
-  /** Toggle long tool outputs between truncated and full (the `l` key). */
-  onToggleExpand: () => void
   /** Move the arrow selection of the pending approval question. */
   onApprovalSelect: (delta: number) => void
   /** A question batch owns the screen bottom: the bar renders nothing (the
@@ -453,11 +450,6 @@ export function InputBar({
       if (cursor < value.length) setBuffer({ value: value.slice(0, cursor) + value.slice(cursor + 1), cursor })
       return
     }
-    if (key.ctrl && input === 'o') {
-      // Ctrl+O toggles truncated outputs between truncated and full.
-      onToggleExpand()
-      return
-    }
     const history = historyRef.current
     if (key.upArrow) {
       if (history.length === 0) return
@@ -494,12 +486,14 @@ export function InputBar({
       }
       return
     }
-    if (input !== '') {
+    if (input !== '' && !key.ctrl && !key.meta) {
       // Fallback for terminals without bracketed paste: a pasted chunk that
       // reaches useInput carries CR/CRLF line endings, which the renderer
       // (split on LF) would draw as overlapping lines. Normalize to LF so the
       // paste lands as proper buffer newlines. A lone Enter is handled above
-      // (key.return) and never reaches here.
+      // (key.return) and never reaches here. A ctrl/meta combo is a control
+      // gesture, not text — an unbound one (ctrl+o now that output never
+      // truncates) waits rather than typing its letter into the buffer.
       const text = input.replace(/\r\n|\r/g, '\n')
       setBuffer({ value: value.slice(0, cursor) + text + value.slice(cursor), cursor: cursor + text.length })
     }

@@ -19,11 +19,7 @@ import { foldInvocationLine, formatClock, formatElapsed, inlineDiffLines, padToW
 import { useTerminalWidth } from './use-terminal.ts'
 
 /** Fraction of the terminal width a tool call line may occupy before its
- *  invocation is truncated with an ellipsis (ctrl+o reveals the full text). */
-const CALL_WIDTH_RATIO = 0.6
-
-/** How many output lines render before truncation with an expand hint. */
-const TRUNCATED_OUTPUT_LINES = 6
+ *  invocation shows in full, wrapping at the terminal width. */
 
 /** How many reasoning lines the fixed thought window shows (the latest ones). */
 const THOUGHT_WINDOW_LINES = 5
@@ -53,9 +49,8 @@ export function frameKey(frame: Frame): string {
 }
 
 /** One transcript frame, dispatched to its kind's view. */
-export function FrameRow({ frame, expandedOutput, approvalCallId, thinkingExpanded, thinkingHovered, thinkingRef }: {
+export function FrameRow({ frame, approvalCallId, thinkingExpanded, thinkingHovered, thinkingRef }: {
   frame: Frame
-  expandedOutput: boolean
   approvalCallId: string | undefined
   /** This frame's settled thinking block was clicked back open. */
   thinkingExpanded: boolean
@@ -94,7 +89,7 @@ export function FrameRow({ frame, expandedOutput, approvalCallId, thinkingExpand
           {frame.tone === 'warn'
             ? <Text color="#ffd43b">● {frame.summary}</Text>
             : <Text><Text color="#51cf66">●</Text> {frame.summary}</Text>}
-          {frame.body === undefined ? null : <IndentedBlock text={trimNewline(frame.body)} expanded={expandedOutput} />}
+          {frame.body === undefined ? null : <IndentedBlock text={trimNewline(frame.body)} />}
           {frame.error === undefined ? null : (
             <Text>
               <Text dimColor>  ⎿  </Text>
@@ -132,9 +127,9 @@ export function FrameRow({ frame, expandedOutput, approvalCallId, thinkingExpand
       )
     }
     case 'tool':
-      return <ToolRow frame={frame} expandedOutput={expandedOutput} awaitingApproval={frame.callId === approvalCallId} />
+      return <ToolRow frame={frame} awaitingApproval={frame.callId === approvalCallId} />
     case 'command':
-      return <CommandRow frame={frame} expandedOutput={expandedOutput} width={width} />
+      return <CommandRow frame={frame} width={width} />
     case 'interrupted':
       return <Text color="#ffd43b">● Interrupted · What should dsh do instead?</Text>
     case 'completed':
@@ -410,16 +405,32 @@ export type EpisodePart =
   }
 
 /** The `⎿`-block rows one text payload occupies: each line wraps at the
- *  terminal width behind its five-column connector indent, and more than
- *  TRUNCATED_OUTPUT_LINES lines fold with a hint row. */
+ *  terminal width behind its five-column connector indent. Output shows in
+ *  full — no truncation budget, no expand hint. */
 function blockRows(text: string, width: number): number {
   if (text === '') return 0
-  const lines = text.split('\n')
-  const hidden = lines.length - TRUNCATED_OUTPUT_LINES
-  const visible = hidden > 0 ? lines.slice(0, TRUNCATED_OUTPUT_LINES) : lines
   let rows = 0
-  for (const line of visible) rows += wrapToWidth(`${' '.repeat(5)}${line === '' ? ' ' : line}`, width).length
-  return rows + (hidden > 0 ? 1 : 0)
+  for (const line of text.split('\n')) rows += wrapToWidth(`${' '.repeat(5)}${line === '' ? ' ' : line}`, width).length
+  return rows
+}
+
+/** The rows one tool call's `● Label(folded invocation)` line occupies: the
+ *  invocation wraps at the hanging budget (the terminal width minus the
+ *  `● Label(` lead-in), each continuation row aligning under the first
+ *  content column. Mirrors ToolCallView's own rendering.
+ *  The shared budget helper of the call line and its height mirror. */
+function callLineWrap(frame: Extract<Frame, { kind: 'tool' }>, width: number): string[] {
+  const label = toolLabel(frame.name)
+  const title = frame.call.card === 'diff'
+    ? frame.call.diffs.map(diff => `${diff.path}${diff.oldText === null ? ' (new)' : ''}`).join(', ')
+    : frame.call.title.startsWith(`${label} `) ? frame.call.title.slice(label.length + 1) : frame.call.title
+  const hang = stringWidth(label) + 3
+  return wrapToWidth(`${foldInvocationLine(title)})`, Math.max(1, width - hang))
+}
+
+/** The rows one tool call's call line occupies: the wrapped line count. */
+function callLineRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): number {
+  return callLineWrap(frame, width).length
 }
 
 /** The rows one settled tool call's card occupies, mirroring ToolResultView's
@@ -435,16 +446,14 @@ function toolCardRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): n
     case 'diff': {
       let rows = 0
       for (const diff of result.diffs) rows += 1 + inlineDiffLines(diff.oldText ?? '', diff.newText).length
-      return rows > TRUNCATED_OUTPUT_LINES ? TRUNCATED_OUTPUT_LINES + 1 : rows
+      return rows
     }
     case 'generic':
       return blockRows(stripOuterCodeFence(contentToText(result.content ?? frame.resultContent ?? [])), width)
     case 'read': {
-      const lines = result.lines
       let rows = 0
-      const visible = lines.length > TRUNCATED_OUTPUT_LINES ? lines.slice(0, TRUNCATED_OUTPUT_LINES) : lines
-      for (const line of visible) rows += wrapToWidth(`${' '.repeat(5)}${line.number}: ${line.text}`, width).length
-      return rows + (lines.length > TRUNCATED_OUTPUT_LINES ? 1 : 0)
+      for (const line of result.lines) rows += wrapToWidth(`${' '.repeat(5)}${line.number}: ${line.text}`, width).length
+      return rows
     }
     case 'search':
     case 'web':
@@ -460,24 +469,18 @@ function toolCardRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): n
  * frame late — the block visibly jumps and settles (worst at the live
  * bottom, where the whole window re-anchors).
  *
- * `undefined` means the shape is not mirrored (ctrl+o widening, or a card the
- * mirror does not cover); the caller then falls back to the post-commit
- * measure and accepts the one-frame jump.
+ * `undefined` means a card shape the mirror does not cover; the caller then
+ * falls back to the post-commit measure and accepts the one-frame jump.
  * @param parts - the episode's parts, in order.
  * @param expanded - whether the body renders.
- * @param expandedOutput - the ctrl+o widened-output state.
  * @param width - the terminal width in columns.
  * @returns the row count, or undefined when not computable.
  */
 export function episodeRowHeight(
   parts: readonly EpisodePart[],
   expanded: boolean,
-  expandedOutput: boolean,
   width: number,
 ): number | undefined {
-  // ctrl+o lifts the call-line clamp and the output budget; the wrapped call
-  // lines are not mirrored, so bail rather than guess.
-  if (expandedOutput) return undefined
   if (expanded) {
     let rows = 0
     for (const [index, part] of parts.entries()) {
@@ -488,8 +491,8 @@ export function episodeRowHeight(
       }
       const card = toolCardRows(part.frame, width)
       if (card === undefined) return undefined
-      // The call line: one row (the invocation stays clamped without ctrl+o).
-      rows += margin + 1 + card
+      // The call line: the full invocation, wrapped at the terminal width.
+      rows += margin + callLineRows(part.frame, width) + card
     }
     return rows
   }
@@ -503,7 +506,9 @@ export function episodeRowHeight(
     if (part.kind === 'thinking') {
       rows += wrapToWidth(part.thinking.text, Math.max(1, width - 4)).slice(-THOUGHT_WINDOW_LINES).length
     } else {
-      rows += 1
+      // The running command line: the full invocation under the `⎿`
+      // connector, wrapped at the terminal width.
+      rows += wrapToWidth(`  ⎿  ${shellInvocation(part.frame)}`, width).length
     }
   }
   return rows
@@ -522,13 +527,11 @@ export function episodeRowHeight(
  */
 export function EpisodeRow({
   parts,
-  expandedOutput,
   expanded,
   hovered,
   blockRef,
 }: {
   parts: readonly EpisodePart[]
-  expandedOutput: boolean
   /** The click swapped the episode open: the parts replace the sentence. */
   expanded: boolean
   /** The pointer rests on the collapsed sentence: it drops the dim. */
@@ -595,7 +598,7 @@ export function EpisodeRow({
                 )
                 : (
                   <Box key={part.frame.callId} flexDirection="column" marginTop={index === 0 ? 0 : 1}>
-                    <ToolRow frame={part.frame} expandedOutput={expandedOutput} awaitingApproval={false} />
+                    <ToolRow frame={part.frame} awaitingApproval={false} />
                   </Box>
                 )
             ))}
@@ -627,7 +630,7 @@ export function EpisodeRow({
             >
               <Text>
                 <Text dimColor>{'  ⎿  '}</Text>
-                <Text dimColor>{shellInvocation(part.frame, expandedOutput, width)}</Text>
+                <Text dimColor>{shellInvocation(part.frame)}</Text>
               </Text>
             </Box>
           ))}
@@ -639,9 +642,8 @@ export function EpisodeRow({
  *  marker and the full-width background band, the command's own submission —
  *  then the settled outcome under the shared `⎿` output block. A silent
  *  success (no text) renders the echo alone. */
-function CommandRow({ frame, expandedOutput, width }: {
+function CommandRow({ frame, width }: {
   frame: Extract<Frame, { kind: 'command' }>
-  expandedOutput: boolean
   width: number
 }): React.JSX.Element {
   const done = frame.done
@@ -653,9 +655,7 @@ function CommandRow({ frame, expandedOutput, width }: {
       {done !== undefined && (done.kind === 'error' || done.text !== undefined)
         ? <IndentedBlock
           text={done.text ?? 'command failed'}
-          expanded={expandedOutput}
           bright
-          alwaysExpanded
           {...(done.kind === 'error' ? { error: true } : {})}
         />
         : null}
@@ -664,7 +664,7 @@ function CommandRow({ frame, expandedOutput, width }: {
 }
 
 /** One tool call card: the pending call view, then the completed result view. */
-function ToolRow({ frame, expandedOutput, awaitingApproval }: { frame: Extract<Frame, { kind: 'tool' }>; expandedOutput: boolean; awaitingApproval: boolean }): React.JSX.Element {
+function ToolRow({ frame, awaitingApproval }: { frame: Extract<Frame, { kind: 'tool' }>; awaitingApproval: boolean }): React.JSX.Element {
   const completed = frame.result !== undefined || frame.resultContent !== undefined
   // The reviewed plan is the exit_plan_mode call's own argument, so the frame
   // renders the plan itself instead of the generic call line — the web
@@ -687,9 +687,9 @@ function ToolRow({ frame, expandedOutput, awaitingApproval }: { frame: Extract<F
   return (
     <Box flexDirection="column">
       {plan === undefined
-        ? <ToolCallView frame={frame} expandedOutput={expandedOutput} awaitingApproval={awaitingApproval} />
+        ? <ToolCallView frame={frame} awaitingApproval={awaitingApproval} />
         : <PlanDocument plan={plan} />}
-      {completed ? <ToolResultView frame={frame} expandedOutput={expandedOutput} /> : null}
+      {completed ? <ToolResultView frame={frame} /> : null}
     </Box>
   )
 }
@@ -743,29 +743,26 @@ function BlinkingDot(): React.JSX.Element {
 }
 
 /**
- * A shell call's invocation on one readable line: the folded command, without
+ * A shell call's invocation on readable lines: the folded command, without
  * the `Bash(…)` wrapper. The episode's own sentence already names what the
  * row is doing, so the wrapper would restate it; the command is the fact a
- * reader wants. Long commands clamp unless ctrl+o has widened the view.
+ * reader wants. Long commands wrap at the terminal width — never clamped.
  * @param frame - the shell call.
- * @param expandedOutput - whether ctrl+o lifted the width clamp.
- * @param width - the terminal width.
- * @returns the command text for one line.
+ * @returns the folded command text.
  */
-export function shellInvocation(frame: Extract<Frame, { kind: 'tool' }>, expandedOutput: boolean, width: number): string {
+export function shellInvocation(frame: Extract<Frame, { kind: 'tool' }>): string {
   const label = toolLabel(frame.name)
   const title = frame.call.card === 'diff'
     ? frame.call.diffs.map(diff => `${diff.path}${diff.oldText === null ? ' (new)' : ''}`).join(', ')
     : frame.call.title.startsWith(`${label} `) ? frame.call.title.slice(label.length + 1) : frame.call.title
-  const folded = foldInvocationLine(title)
-  return expandedOutput ? folded : truncateToWidth(folded, Math.max(8, width - 6))
+  return foldInvocationLine(title)
 }
 
 /** The Claude Code-style call line: a green dot (static dim while the call
  *  waits on an approval decision, blinking dim while a long-running bash or
  *  wait_agent call is still open), then the tool name in the default
  *  foreground. */
-function ToolCallView({ frame, expandedOutput, awaitingApproval }: { frame: Extract<Frame, { kind: 'tool' }>; expandedOutput: boolean; awaitingApproval: boolean }): React.JSX.Element {
+function ToolCallView({ frame, awaitingApproval }: { frame: Extract<Frame, { kind: 'tool' }>; awaitingApproval: boolean }): React.JSX.Element {
   const call = frame.call
   const label = toolLabel(frame.name)
   const full = call.card === 'diff'
@@ -787,33 +784,32 @@ function ToolCallView({ frame, expandedOutput, awaitingApproval }: { frame: Extr
     : waiting
       ? <BlinkingDot />
       : <Text color="#51cf66">●</Text>
-  // Keep the call line on one row: clamp the invocation to CALL_WIDTH_RATIO
-  // of the terminal width, minus the `● Label(…)` overhead. ctrl+o
-  // (expandedOutput) reveals the full folded invocation, which then wraps
-  // normally.
-  const budget = Math.floor(useTerminalWidth() * CALL_WIDTH_RATIO) - (stringWidth(label) + 4)
-  const invocation = expandedOutput ? folded : truncateToWidth(folded, budget)
-  return <Text>{dot} {label}({invocation})</Text>
+  // The invocation shows in full, wrapping with a hanging indent: every
+  // continuation row aligns under the call's own first content column
+  // (`● Label(`), so a long command reads as one indented block.
+  const width = useTerminalWidth()
+  const lines = callLineWrap(frame, width)
+  const [first, ...rest] = lines
+  const hang = ' '.repeat(stringWidth(label) + 3)
+  return (
+    <Text>
+      {dot} {label}({first}{rest.length > 0 ? `\n${rest.map(line => `${hang}${line}`).join('\n')}` : ''}
+    </Text>
+  )
 }
 
 /** The tool result card: a terminal/diff/read/generic/search/web view, or the
  *  raw result content when the card carries no text payload. */
-function ToolResultView({
-  frame,
-  expandedOutput,
-}: {
-  frame: Extract<Frame, { kind: 'tool' }>
-  expandedOutput: boolean
-}): React.JSX.Element {
+function ToolResultView({ frame }: { frame: Extract<Frame, { kind: 'tool' }> }): React.JSX.Element {
   const result = frame.result
   if (result === undefined) {
     const text = stripOuterCodeFence(contentToText(frame.resultContent ?? []))
-    return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} expanded={expandedOutput} {...(frame.isError ? { error: true } : {})} />
+    return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} {...(frame.isError ? { error: true } : {})} />
   }
   switch (result.card) {
     case 'terminal':
       return result.output !== undefined && result.output !== ''
-        ? <IndentedBlock text={trimNewline(result.output)} expanded={expandedOutput} {...(frame.isError ? { error: true } : {})} />
+        ? <IndentedBlock text={trimNewline(result.output)} {...(frame.isError ? { error: true } : {})} />
         : <></>
     case 'diff': {
       // Flatten the diffs into one row list (path lines and +/- lines) so the
@@ -825,11 +821,9 @@ function ToolResultView({
           rows.push({ key: `line:${rows.length}`, sign: line.sign, text: line.text })
         }
       }
-      const hidden = rows.length - TRUNCATED_OUTPUT_LINES
-      const visible = expandedOutput || hidden <= 0 ? rows : rows.slice(0, TRUNCATED_OUTPUT_LINES)
       return (
         <Box flexDirection="column">
-          {visible.map((row, index) => {
+          {rows.map((row, index) => {
             const prefix = index === 0 ? '  ⎿  ' : '     '
             return row.sign === undefined
               ? <Text key={row.key} dimColor>{prefix}{row.text}</Text>
@@ -840,23 +834,19 @@ function ToolResultView({
                 </Text>
               )
           })}
-          {!expandedOutput && hidden > 0 ? <Text dimColor>     … {hidden} more lines (ctrl+o to expand)</Text> : null}
         </Box>
       )
     }
     case 'generic': {
       const text = stripOuterCodeFence(contentToText(result.content ?? frame.resultContent ?? []))
-      return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} expanded={expandedOutput} {...(frame.isError ? { error: true } : {})} />
+      return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} {...(frame.isError ? { error: true } : {})} />
     }
     case 'read': {
-      const hidden = result.lines.length - TRUNCATED_OUTPUT_LINES
-      const visible = expandedOutput || hidden <= 0 ? result.lines : result.lines.slice(0, TRUNCATED_OUTPUT_LINES)
       return (
         <Box flexDirection="column">
-          {visible.map((line, index) => (
+          {result.lines.map((line, index) => (
             <Text key={line.number} dimColor>{index === 0 ? '  ⎿  ' : '     '}{line.number}: {line.text}</Text>
           ))}
-          {!expandedOutput && hidden > 0 ? <Text dimColor>     … {hidden} more lines (ctrl+o to expand)</Text> : null}
         </Box>
       )
     }
@@ -864,24 +854,21 @@ function ToolResultView({
     case 'search':
     case 'web': {
       const text = stripOuterCodeFence(contentToText(frame.resultContent ?? []))
-      return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} expanded={expandedOutput} {...(frame.isError ? { error: true } : {})} />
+      return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} {...(frame.isError ? { error: true } : {})} />
     }
   }
 }
 
-/** The Claude Code-style output block: one `⎿` connector, then aligned lines, truncated with an expand hint; a failed result renders red instead of dim, and a `bright` success renders white (the slash commands' results — tool outputs and notice bodies stay dim). */
-function IndentedBlock({ text, expanded, error, bright, alwaysExpanded }: {
+/** The Claude Code-style output block: one `⎿` connector, then aligned
+ *  lines — every line, output is never folded; a failed result renders red
+ *  instead of dim, and a `bright` success renders white (the slash commands'
+ *  results — tool outputs and notice bodies stay dim). */
+function IndentedBlock({ text, error, bright }: {
   text: string
-  expanded: boolean
   error?: boolean
   bright?: boolean
-  /** Show every line regardless of the truncation budget and the ctrl+o
-   *  toggle. Command results use this: a report the user asked for should
-   *  arrive whole rather than behind an expand hint. */
-  alwaysExpanded?: boolean
 }): React.JSX.Element {
   const lines = text.split('\n')
-  const hidden = lines.length - TRUNCATED_OUTPUT_LINES
   // The `⎿` connector is always dim across the whole project, whether or not
   // the result is an error; only the content text takes the error color.
   const row = (line: string, index: number): React.JSX.Element => (
@@ -892,15 +879,6 @@ function IndentedBlock({ text, expanded, error, bright, alwaysExpanded }: {
         : bright ? <Text color="#ffffff">{line}</Text> : <Text dimColor>{line}</Text>}
     </Text>
   )
-  if (!alwaysExpanded && !expanded && hidden > 0) {
-    const visible = lines.slice(0, TRUNCATED_OUTPUT_LINES)
-    return (
-      <Box flexDirection="column">
-        {visible.map(row)}
-        <Text dimColor>     … {hidden} more lines (ctrl+o to expand)</Text>
-      </Box>
-    )
-  }
   return (
     <Box flexDirection="column">
       {lines.map(row)}

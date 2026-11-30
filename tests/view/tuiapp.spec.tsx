@@ -35,7 +35,7 @@ describe('TuiApp rendering', () => {
     // the same one-row-margin wrapper the transcript list uses.
     const expanded = (frame: Frame) => (
       <Box flexDirection="column" marginBottom={1}>
-        <FrameRow frame={frame} expandedOutput={false} approvalCallId={undefined} thinkingExpanded thinkingHovered={false} />
+        <FrameRow frame={frame} approvalCallId={undefined} thinkingExpanded thinkingHovered={false} />
       </Box>
     )
     // Thinking + text: one breathing row between the reasoning and the text.
@@ -99,25 +99,21 @@ describe('TuiApp rendering', () => {
     expect(app.lastFrame() ?? '').toContain('  ⎿  set -x; cd /work; mkdir smoke')
   })
 
-  it('clamps a folded invocation to the width budget and expands it with ctrl+o', async () => {
+  it('folds a multiline invocation and shows the whole fold, wrapped', async () => {
     const script = Array.from({ length: 8 }, (_, i) => `step number ${i + 1} runs`).join('\n')
     const frames: Frame[] = [{
       kind: 'tool', seq: 1, turn: 1, step: 1, callId: 'c1', name: 'bash',
       args: { command: script },
       call: { card: 'terminal', title: script },
     }]
-    const { lastFrame, stdin } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
+    const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
     await settled(60)
-    // Folded to `; ` then clamped at the budget with the bare ellipsis; the
-    // later steps stay hidden until ctrl+o reveals the full fold.
-    let frame = lastFrame() ?? ''
+    // Folded to `; ` — and the whole fold shows, wrapping at the width; no
+    // ellipsis, no hidden steps, no ctrl+o.
+    const frame = lastFrame() ?? ''
     expect(frame).toContain('  ⎿  step number 1 runs; step number 2 runs')
-    expect(frame).toContain('…')
-    expect(frame).not.toContain('step number 8 runs')
-    stdin.write('\x0f')
-    await settled()
-    frame = lastFrame() ?? ''
     expect(frame).toContain('step number 8 runs')
+    expect(frame).not.toContain('…')
   })
 
   it('echoes a multi-line user message aligned under the prompt', () => {
@@ -148,21 +144,26 @@ describe('TuiApp rendering', () => {
     expect(truncateToWidth('anything', 0)).toBe('')        // no room: empty
   })
 
-  it('clamps a long tool invocation to one row and reveals it with ctrl+o', async () => {
+  it('shows a long tool invocation whole, wrapping with a hanging indent', async () => {
     const longCmd = 'echo ' + 'x'.repeat(150)
     const frames: Frame[] = [{
       kind: 'tool', seq: 1, turn: 1, step: 1, callId: 'c1', name: 'bash',
       args: { command: longCmd }, call: { card: 'terminal', title: longCmd },
+      result: { card: 'terminal', output: 'ok' },
     }]
-    const { lastFrame, stdin } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
-    // Collapsed: clamped to 60% of the 100-col test terminal, so the full
-    // command is gone and an ellipsis marks the cut.
-    expect(lastFrame()).toContain('…')
-    expect(lastFrame()).not.toContain(longCmd)
-    // ctrl+o expands: the full invocation shows (no ellipsis), wrapping normally.
-    stdin.write('\x0f')
-    await settled()
-    expect(lastFrame()).not.toContain('…')
+    const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
+    expect(await openShellRun(app)).toBe(true)
+    // The invocation wraps at the terminal width — no ellipsis, no clamp.
+    expect(app.lastFrame()).not.toContain('…')
+    // The call line spans several physical rows: the wrapped continuation
+    // carries the full x run across them, each row hanging-indented under
+    // the call's own first content column (`● Bash(` — 7 columns).
+    const rows = (app.lastFrame() ?? '').split('\n').filter(row => row.includes('x'))
+    expect(rows.length).toBeGreaterThan(1)
+    expect(rows[0]).toContain('● Bash(echo ')
+    for (const row of rows.slice(1)) {
+      expect(row.startsWith(' '.repeat(7))).toBe(true)
+    }
   })
 
   it('renders a message committed mid-step as a steering echo', () => {
@@ -218,14 +219,17 @@ describe('TuiApp rendering', () => {
     expect(frame).not.toContain('┌')
   })
 
-  it('renders a notice frame with its account line and truncated body', () => {
+  it('renders a notice frame with its account line and whole body', () => {
     const frames: Frame[] = [
       { kind: 'notice', seq: 1, summary: 'Background subagent child-1 finished.', body: 'a\nb\nc\nd\ne\nf\ng\nh' },
     ]
     const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
     const frame = lastFrame() ?? ''
     expect(frame).toContain('● Background subagent child-1 finished.')
-    expect(frame).toContain('… 2 more lines (ctrl+o to expand)')
+    // Output shows in full — every body line, no expand hint.
+    expect(frame).toContain('⎿  a')
+    expect(frame).toContain('h')
+    expect(frame).not.toContain('more lines')
   })
 
   it('renders a notice frame without a body as just its account line', () => {
@@ -295,7 +299,7 @@ describe('TuiApp rendering', () => {
     }
   }
   function expandedRow(frame: Frame) {
-    return <FrameRow frame={frame} expandedOutput={false} approvalCallId={undefined} thinkingExpanded thinkingHovered={false} />
+    return <FrameRow frame={frame} approvalCallId={undefined} thinkingExpanded thinkingHovered={false} />
   }
 
   it('collapses settled thinking to the dim Thought-for line alone', () => {
@@ -314,7 +318,7 @@ describe('TuiApp rendering', () => {
 
   it('registers the thinking block element through the ref for hit-testing', () => {
     const ref = vi.fn()
-    renderApp(<FrameRow frame={thinkingFrame('reasoning prose')} expandedOutput={false} approvalCallId={undefined} thinkingExpanded={false} thinkingHovered={false} thinkingRef={ref} />)
+    renderApp(<FrameRow frame={thinkingFrame('reasoning prose')} approvalCallId={undefined} thinkingExpanded={false} thinkingHovered={false} thinkingRef={ref} />)
     expect(ref).toHaveBeenCalled()
     expect(ref.mock.calls.some(call => call[0] != null)).toBe(true)
   })
@@ -504,7 +508,7 @@ describe('TuiApp rendering', () => {
     expect(frame).toContain('+ x')
   })
 
-  it('truncates long tool output with an expand hint and toggles on ctrl+o', async () => {
+  it('renders long tool output whole, with no expand hint', async () => {
     const long = Array.from({ length: 35 }, (_, i) => `line ${i + 1}`).join('\n')
     const frames: Frame[] = [{
       kind: 'tool',
@@ -517,28 +521,14 @@ describe('TuiApp rendering', () => {
       call: { card: 'terminal', title: 'seq 35' },
       result: { card: 'terminal', output: long, exitCode: 0 },
     }]
-    // A tall window: the card's own 6-line output plus the truncation hint has
-    // to fit, or the transcript scrolls the top of it out of view.
+    // A tall window: the whole 35-line card has to fit, or the transcript
+    // scrolls the top of it out of view.
     const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={40} />)
     expect(await openShellRun(app)).toBe(true)
-    const { stdin } = app
-    let frame = app.lastFrame() ?? ''
+    const frame = app.lastFrame() ?? ''
     expect(frame).toContain('⎿  line 1')
-    expect(frame).toContain('line 6')
-    expect(frame).not.toContain('⎿  line 2')
-    expect(frame).not.toContain('line 7')
-    expect(frame).toContain('29 more lines (ctrl+o to expand)')
-    stdin.write('\x0f')
-    await settled()
-    frame = app.lastFrame() ?? ''
-    expect(frame).toContain('line 31')
     expect(frame).toContain('line 35')
     expect(frame).not.toContain('more lines')
-    stdin.write('\x0f')
-    await settled()
-    frame = app.lastFrame() ?? ''
-    expect(frame).not.toContain('line 7')
-    expect(frame).toContain('29 more lines (ctrl+o to expand)')
   })
 
   it('does not truncate output within the limit', async () => {
@@ -753,7 +743,7 @@ describe('TuiApp rendering', () => {
     expect(frame).not.toContain('<path>')
   })
 
-  it('truncates a long diff card and expands it on the l key', async () => {
+  it('renders a long diff card whole', async () => {
     const frames: Frame[] = [{
       kind: 'tool',
       seq: 13,
@@ -773,23 +763,18 @@ describe('TuiApp rendering', () => {
         }],
       },
     }]
-    const { lastFrame, stdin } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
-    let frame = lastFrame() ?? ''
+    const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
+    const frame = lastFrame() ?? ''
     expect(frame).toContain('a.ts')
     // The first result line carries the `⎿` connector like every other card.
     expect(frame).toContain('⎿  a.ts')
+    // Every diff row shows — no expand hint anywhere.
     expect(frame).toContain('- old 1')
-    expect(frame).not.toContain('new 4')
-    expect(frame).toContain('more lines (ctrl+o to expand)')
-    stdin.write('\x0f')
-    await settled()
-    frame = lastFrame() ?? ''
-    expect(frame).toContain('new 4')
     expect(frame).toContain('new 5')
     expect(frame).not.toContain('more lines')
   })
 
-  it('truncates a long read card and expands it on ctrl+o', async () => {
+  it('renders a long read card whole', async () => {
     const lines = Array.from({ length: 9 }, (_, i) => ({ number: i + 1, text: `line ${i + 1}` }))
     const frames: Frame[] = [{
       kind: 'tool',
@@ -803,19 +788,12 @@ describe('TuiApp rendering', () => {
       result: { card: 'read', path: '/tmp/test.txt', offset: 1, lines, totalLines: 9 },
     }]
     const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={30} />)
-    // A read folds into its run; the card's own truncation is under test here.
+    // A read folds into its run; the card's own rendering is under test here.
     expect(await openShellRun(app)).toBe(true)
-    const { stdin } = app
-    let frame = app.lastFrame() ?? ''
+    const frame = app.lastFrame() ?? ''
     // The first numbered line carries the `⎿` connector like every other card.
     expect(frame).toContain('⎿  1: line 1')
-    expect(frame).toContain('6: line 6')
-    expect(frame).not.toContain('7: line 7')
-    expect(frame).toContain('3 more lines (ctrl+o to expand)')
-    stdin.write('\x0f')
-    await settled()
-    frame = app.lastFrame() ?? ''
-    expect(frame).toContain('7: line 7')
+    // Every numbered line shows — no expand hint anywhere.
     expect(frame).toContain('9: line 9')
     expect(frame).not.toContain('more lines')
   })

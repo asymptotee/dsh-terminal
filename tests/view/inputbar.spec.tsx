@@ -22,6 +22,19 @@ describe('InputBar key handling', () => {
     expect(lastFrame()).toContain('❯ █Into the Unknown')
   })
 
+  it('swallows a ctrl combo instead of typing its letter', async () => {
+    // ctrl+o used to toggle the output clamp; retired, it must not fall
+    // through to the editor as a typed `o` — an unbound control gesture
+    // waits, it never edits the buffer.
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} />)
+    stdin.write('hi')
+    await settled()
+    stdin.write('\x0f')
+    await settled()
+    expect(lastFrame()).toContain('❯ hi█')
+    expect(lastFrame()).not.toContain('hio')
+  })
+
   it('types characters at the cursor and commits on Enter', async () => {
     const onCommit = vi.fn()
     const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)
