@@ -20,6 +20,10 @@ import { StatusBar } from './chrome.tsx'
 /** The dim note a read-only child's box shows where the editor would be. */
 export const READ_ONLY_CHILD_NOTE = '当前子代理不接受新消息'
 
+/** The main editor's empty-buffer placeholder, shown dim behind the caret;
+ *  the first typed character replaces it. */
+export const MAIN_INPUT_PLACEHOLDER = 'Into the Unknown'
+
 /** Rows the slash completion menu shows before windowing around the selection. */
 const MENU_MAX_ROWS = 8
 
@@ -575,9 +579,12 @@ export function InputBar({
   const topRule = childPromptable
     ? <Text color="#a5d8ff">{'─'.repeat(width)}</Text>
     : <Text dimColor>{titledRule(width, title)}</Text>
-  // An empty child editor shows the identity-and-keys placeholder in dim gray
-  // behind the caret; the first typed character replaces the placeholder.
-  const showPlaceholder = childPromptable && value === '' && childPlaceholder !== undefined
+  // An empty editor shows a dim placeholder behind the caret; the first
+  // typed character replaces it. A continuable child names its own
+  // identity-and-keys line; the main agent's editor carries the standing
+  // hint (a read-only child never reaches here — it returns above).
+  const placeholder = childPromptable ? childPlaceholder : MAIN_INPUT_PLACEHOLDER
+  const showPlaceholder = value === '' && placeholder !== undefined
   // The wide block caret, steady (no blink). A focused panel (subagent or
   // team — including one entered from the child view) hides it so the
   // selection highlight stays unambiguous.
@@ -597,7 +604,7 @@ export function InputBar({
       {showPlaceholder
         ? (
           <Text>
-            ❯ {caretVisible ? caretCell : null}<Text dimColor>{truncateToWidth(childPlaceholder ?? '', Math.max(0, width - 2))}</Text>
+            ❯ {caretVisible ? caretCell : null}<Text dimColor>{truncateToWidth(placeholder ?? '', Math.max(0, width - 2))}</Text>
           </Text>
         )
         : lines.map((line, index) => {

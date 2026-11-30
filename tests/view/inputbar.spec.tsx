@@ -6,6 +6,22 @@ import type { Frame } from '../../src/fold/frames.ts'
 import { noopHandlers, renderApp, settled, state } from '../helpers/render.tsx'
 
 describe('InputBar key handling', () => {
+  it('shows the empty-buffer placeholder dim until the first character lands', async () => {
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} />)
+    await settled()
+    // The empty editor carries the standing hint behind the caret.
+    expect(lastFrame()).toContain('❯ █Into the Unknown')
+    // The first typed character replaces it, and clearing the buffer
+    // (Ctrl+C with content) brings it back.
+    stdin.write('hi')
+    await settled()
+    expect(lastFrame()).toContain('❯ hi█')
+    expect(lastFrame()).not.toContain('Into the Unknown')
+    stdin.write('\x03')
+    await settled()
+    expect(lastFrame()).toContain('❯ █Into the Unknown')
+  })
+
   it('types characters at the cursor and commits on Enter', async () => {
     const onCommit = vi.fn()
     const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={{ ...noopHandlers(), onCommit }} />)
