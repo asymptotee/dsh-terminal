@@ -536,6 +536,55 @@ describe('clicking an episode', () => {
     await settled(60)
     expect(lastFrame()).toContain('Thought for 3s, ran 2 shell commands')
   })
+
+  it('re-derives the hover after a toggle moves rows under a still pointer', async () => {
+    // Regression: hover the sentence row, click to expand, click on the
+    // revealed body to fold — the fold shifts the rows below up under the
+    // stationary pointer, so the line the pointer rests on is no longer the
+    // episode's. The highlight used to stay white until the mouse moved (a
+    // still pointer reports no motion); the measure pass must re-run the
+    // hit-test instead.
+    const frames = [
+      reasoningOnly(1, 'let me check the tests', 2),
+      bash('c1', 'npm test', 'all passed'),
+      assistant(3, 'the answer follows the work'),
+    ]
+    const app = renderApp(
+      <TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={30} />,
+    )
+    await settled(60)
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const plainLine = (line: string): string => line.replace(/\[[0-9;]*[a-zA-Z]/g, '')
+      const sentenceRaw = (): string | undefined => (app.frames.at(-1) ?? '')
+        .split('\n')
+        .find(line => plainLine(line).includes('Thought for 2s, ran 1'))
+      const dimmed = (): boolean => (sentenceRaw() ?? '').includes('[2m')
+      // Motion onto the sentence row: the row brightens (drops its dim).
+      const row = (app.frames.at(-1) ?? '').split('\n')
+        .findIndex(line => plainLine(line).includes('Thought for 2s, ran 1'))
+      expect(row).toBeGreaterThan(-1)
+      app.stdin.write(`\x1b[<35;3;${row + 1}M`)
+      await settled(60)
+      expect(dimmed()).toBe(false)
+      // Click to expand; the pointer, still on the same viewport line, now
+      // rests on the revealed body — the row may stay bright.
+      app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+      await settled(60)
+      const contentRow = (app.frames.at(-1) ?? '').split('\n')
+        .findIndex(line => plainLine(line).includes('let me check the tests'))
+      expect(contentRow).toBeGreaterThan(-1)
+      // Click the body to fold — the pointer never moves off its line.
+      app.stdin.write(`\x1b[<0;3;${contentRow + 1}M`)
+      await settled(60)
+      // Folded again, and with no further motion the row is dim once more.
+      expect(app.lastFrame()).toContain('Thought for 2s, ran 1 shell command')
+      expect(dimmed()).toBe(true)
+    } finally {
+      chalk.level = previous
+    }
+  })
 })
 
 describe('EpisodeRow', () => {

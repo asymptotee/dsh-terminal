@@ -672,10 +672,18 @@ export function TuiApp({
   // The collapsible row the pointer rests on — a settled thinking header or a
   // shell run's count row: it drops its dim until the pointer leaves.
   // Identity-stable updates — motion reports arrive in floods and only an
-  // actual enter/leave may re-render. Hover is motion-driven alone: a click
-  // never sets it, so a terminal that reports no motion can never strand the
-  // row white after a toggle.
+  // actual enter/leave may re-render. Hover is motion-derived: a click never
+  // sets it directly, and a toggle's measure pass re-derives it from the last
+  // reported pointer position, so neither a still pointer nor a terminal
+  // without motion reports can strand the row white after a toggle.
   const [hoveredRow, setHoveredRow] = useState<string | undefined>(undefined)
+  // The pointer's last reported viewport position, and the flag a click's
+  // toggle sets: expanding or collapsing shifts the rows under a stationary
+  // pointer, and no motion event will arrive until the mouse moves — the
+  // measure pass re-runs the hover hit-test against the new geometry instead,
+  // so the highlight cannot stay stranded on a row the pointer left.
+  const pointerPosition = useRef<ClickPosition | undefined>(undefined)
+  const hoverRecheckPending = useRef(false)
   const frameEls = useRef(new Map<string, any>())
   const frameHeights = useRef(new Map<string, number>())
   // The collapsible blocks' own elements and heights: the interactive unit
@@ -742,6 +750,7 @@ export function TuiApp({
     return hit.rowInFrame < blockRows ? { row: target, scoped } : undefined
   }
   const handleTranscriptClick = (position: ClickPosition): void => {
+    pointerPosition.current = position
     // While the pill is up it owns its band: it is painted over whatever
     // transcript row lies underneath (a thinking header included), so the
     // click must not fall through. The hit region is the centered label plus
@@ -764,6 +773,7 @@ export function TuiApp({
       const physicalRows = wrapToWidth(row.frame.thinking.text, Math.max(1, columns - 2)).length
       const staged = thinkingExpanded.has(scoped) ? 1 - physicalRows : physicalRows - 1
       pendingScrollDelta.current += staged
+      hoverRecheckPending.current = true
       setThinkingExpanded(current => {
         const next = new Set(current)
         if (next.has(scoped)) next.delete(scoped)
@@ -795,6 +805,7 @@ export function TuiApp({
         // Computed closed height unavailable but the open one measured.
         pendingScrollDelta.current += 1 - measured
       }
+      hoverRecheckPending.current = true
       setGroupsExpanded(current => {
         const next = new Set(current)
         if (next.has(scoped)) next.delete(scoped)
@@ -804,6 +815,7 @@ export function TuiApp({
     }
   }
   const handleTranscriptHover = (position: ClickPosition): void => {
+    pointerPosition.current = position
     const key = collapsibleRowAt(position)?.scoped
     setHoveredRow(current => (current === key ? current : key))
   }
@@ -830,6 +842,21 @@ export function TuiApp({
     for (const [key, el] of blockEls.current) {
       const measured = measureElement(el)
       if (blockHeights.current.get(key) !== measured.height) blockHeights.current.set(key, measured.height)
+    }
+    // A toggle moved the rows under a still pointer: re-derive the hover from
+    // the last reported position against the freshly measured geometry. The
+    // re-derivation only clears or moves an EXISTING hover — a click never
+    // starts one (a terminal without motion reports must not gain a hover
+    // from clicking) — and the set is conditional on an actual change, since
+    // an effect-scheduled no-op update would still cost a render pass and
+    // break the toggle's one-paint guarantee.
+    if (hoverRecheckPending.current) {
+      hoverRecheckPending.current = false
+      if (hoveredRow !== undefined) {
+        const position = pointerPosition.current
+        const key = position === undefined ? undefined : collapsibleRowAt(position)?.scoped
+        if (key !== hoveredRow) setHoveredRow(key)
+      }
     }
   })
 
