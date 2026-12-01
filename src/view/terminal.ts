@@ -71,7 +71,7 @@ export const WHEEL_UP = 64
 export const WHEEL_DOWN = 65
 
 /** Lines one wheel notch scrolls. */
-export const WHEEL_SCROLL_LINES = 3
+export const WHEEL_SCROLL_LINES = 8
 
 /**
  * An SGR mouse report as it survives ink's input pipeline: ink strips the
