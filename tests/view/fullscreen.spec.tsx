@@ -85,9 +85,10 @@ it('parks the transcript off-window before the first measurement (no top-aligned
     stdin.write('\x1b[<64;5;5M')
     await settled()
     let frame = lastFrame() ?? ''
-    // Scrolled up: the newest line left the window, an older one arrived.
+    // Scrolled up (WHEEL_SCROLL_LINES per notch — 8 rows, four frames):
+    // the newest line left the window, older ones arrived.
     expect(frame).not.toContain('msg-39')
-    expect(frame).toContain('msg-36')
+    expect(frame).toContain('msg-32')
     stdin.write('\x1b[<65;5;5M')
     await settled()
     frame = lastFrame() ?? ''

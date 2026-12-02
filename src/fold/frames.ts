@@ -21,6 +21,7 @@ import {
   renderUserLine,
 } from './render.ts'
 
+
 /** One display unit in the terminal session stream. */
 export type Frame =
   | { kind: 'user'; seq: number; text: string }
@@ -44,6 +45,9 @@ export type Frame =
     /** The parsed call arguments; undefined when the logged JSON was malformed. */
     args: unknown
     call: ToolCallView
+    /** When the call started (the log event's time): the live wait line's
+     *  elapsed clock reads it. */
+    startedAt?: number
     /** The completed card; absent while the call is pending. */
     result?: ToolResultView
     /** The raw result content, the fallback when the result view carries none. */
@@ -74,6 +78,10 @@ export type Frame =
      *  by the driver): the transcript renders the row in the shared warning
      *  yellow (#ffd43b) instead of the settlement green. */
     tone?: 'warn'
+    /** Another agent's message (a subagent report, a team peer delivery): the
+     *  transcript folds it to its dim one-line account and opens the message
+     *  body on a click, instead of the notice card's always-visible body. */
+    agentMessage?: true
   }
   | {
     /** The user-interruption marker appended at a user-cancelled turn end. */
@@ -281,6 +289,43 @@ function rewriteJobSettlement(summary: string): string {
   return `Background ${jobNoun(kind)} "${label}" ${jobVerb(status)}${bracket}`
 }
 
+/** Rewrite the subagent tool's result into a one-word status. The success
+ *  render is `started subagent <uuid>` (the activation payload the tool
+ *  prints); the card shows the bare `started` — the id lives in the roster
+ *  and the relay frames, not on the card. A failure shows `failed: ` with the
+ *  upstream reason verbatim.
+ *  @param content - the tool-role message's result blocks.
+ *  @param isError - the message's failure flag.
+ *  @returns the display content blocks. */
+function subagentResultContent(
+  content: readonly ContentBlock[],
+  isError: boolean,
+): readonly ContentBlock[] {
+  if (!isError && content.length === 1 && content[0]?.type === 'text'
+    && /^started subagent \S+$/.test(content[0].text)) {
+    return [{ type: 'text', text: 'started' }]
+  }
+  // The team spawn returns the created member as JSON (`{ member: { … } }`):
+  // the card reads the bare status.
+  if (!isError && content.length === 1 && content[0]?.type === 'text') {
+    try {
+      const value = JSON.parse(content[0].text) as unknown
+      const member = typeof value === 'object' && value !== null
+        ? (value as Record<string, unknown>).member
+        : undefined
+      const status = typeof member === 'object' && member !== null
+        ? (member as Record<string, unknown>).status
+        : undefined
+      if (typeof status === 'string' && status !== '') return [{ type: 'text', text: status }]
+    } catch { /* not JSON: another tool's plain-text result */ }
+  }
+  if (isError) {
+    const reason = contentToText(content, ' ').trim()
+    if (reason !== '') return [{ type: 'text', text: `failed: ${reason}` }]
+  }
+  return content
+}
+
 /** Fold one terminal-visible injection; a message with no displayable account renders nothing. */
 function noticeFrame(
   seq: number,
@@ -291,12 +336,20 @@ function noticeFrame(
 ): Extract<Frame, { kind: 'notice' }> | undefined {
   const [head, ...rest] = content
   const headIsText = head !== undefined && head.type === 'text'
-  // A team peer delivery leads with a long message id in its head block, so
-  // show a clean "Message from <senderName>" account instead; subagent notices
-  // use their own summary, and anything else falls back to the head text.
-  const rawSummary = source.kind === 'team-message'
-    ? `Message from ${source.senderName}`
-    : noticeSummary(source) ?? (headIsText ? head.text : '')
+  // An agent message (a child's relay, a team peer delivery) leads with the
+  // runtime's own preface — `Agent <uuid> sent a message:`, `Team message
+  // from <name>:` — in its head block. The terminal reads it as
+  // `Message from agent "<label>"` instead: the roster label names the sender,
+  // and the preface's raw id (or the runtime's own wording) never reaches the
+  // row. A notice uses its own summary, and anything else falls back to the
+  // head text.
+  const senderId = 'senderSessionId' in source ? (source as { senderSessionId?: string }).senderSessionId : undefined
+  const senderLabel = senderId === undefined ? undefined : childLabels.get(senderId) ?? senderId.slice(0, 8)
+  const rawSummary = visibleNoticeForm(source) === 'relay' && senderLabel !== undefined
+    ? `Message from agent "${senderLabel}"`
+    : source.kind === 'team-message'
+      ? `Message from agent "${source.senderName}"`
+      : noticeSummary(source) ?? (headIsText ? head.text : '')
   // The tool-jobs settlement account is a machine-shaped `<kind> <label>
   // [status: …]` string; read it into a sentence. The kind is out of the
   // terminal's compile-time union (it does not depend on dsh-tool-jobs), so
@@ -310,7 +363,6 @@ function noticeFrame(
   const body = contentToText(headIsText ? rest : content, '\n')
   // Relay/settlement notice text embeds the sender's raw session id; swap it
   // for the friendly roster label when known, so notices match the roster.
-  const senderId = 'senderSessionId' in source ? (source as { senderSessionId?: string }).senderSessionId : undefined
   const label = senderId === undefined ? undefined : childLabels.get(senderId)
   // Swap the raw session id for the friendly label, quoted so the agent name
   // reads as a distinct token inside the settlement sentence.
@@ -328,12 +380,16 @@ function noticeFrame(
   // output), so it is never displayed. Every other notice IS its content, so
   // the body renders.
   const showBody = settlementSenderId === undefined && renamedBody !== ''
+  // Another agent's message: the transcript folds it to the account and opens
+  // the body on a click.
+  const agentMessage = visibleNoticeForm(source) === 'relay'
   return {
     kind: 'notice',
     seq,
     summary: rename(summary),
     ...showBody ? { body: renamedBody } : {},
     ...error === undefined ? {} : { error },
+    ...agentMessage ? { agentMessage: true as const } : {},
   }
 }
 
@@ -579,9 +635,25 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
     case 'tool/call': {
       const { turn, step, callId, name, arguments: raw } = event.data
       const args = parseArgs(raw)
+      // The subagent tool ships no presentation, so its card falls to the
+      // generic fallback — the tool name alone, which says nothing about the
+      // delegation. The call already carries the model-written short
+      // description (the same label the roster and the child view use), so
+      // the fallback card takes it as the title; every other tool keeps the
+      // tool-name fallback.
+      const description = args === undefined || args === null || typeof args !== 'object'
+        ? undefined
+        : (args as { description?: unknown }).description
+      const fallbackTitle = name === 'subagent' && typeof description === 'string' && description !== ''
+        ? description
+        : name
       const call = deps.tools.get(name)?.presentCall?.(args)
-        ?? { card: 'generic', title: name, rawInput: args === undefined ? raw : args }
-      const frame: Frame = { kind: 'tool', seq: event.seq, turn, step, callId, name, args, call }
+        ?? { card: 'generic', title: fallbackTitle, rawInput: args === undefined ? raw : args }
+      const frame: Frame = {
+        kind: 'tool', seq: event.seq, turn, step, callId, name, args, call,
+        // The call's start time: the live wait line's elapsed clock reads it.
+        startedAt: event.time,
+      }
       return {
         state: {
           ...state,
@@ -611,7 +683,9 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
       const updated: Extract<Frame, { kind: 'tool' }> = {
         ...existing,
         ...result === undefined ? {} : { result },
-        resultContent: message.content,
+        resultContent: existing.name === 'subagent' || existing.name === 'spawn_teammate'
+          ? subagentResultContent(message.content, message.isError ?? false)
+          : message.content,
         ...message.isError ? { isError: true } : {},
       }
       const pendingTools = new Map(state.pendingTools)

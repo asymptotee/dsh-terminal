@@ -86,6 +86,33 @@ describe('episodeLabel', () => {
     expect(runClause(callsOf('read', 'read'))).toBe('read 2 files')
   })
 
+  it('shows an in-flight wait with its elapsed time and its cap', async () => {
+    const waiting: Frame = {
+      kind: 'tool', seq: 5, turn: 1, step: 1, callId: 'w1', name: 'wait_agent',
+      args: { timeout_ms: 120_000 },
+      call: { card: 'generic', title: 'waiting for any teammate to change · timeout 120s', rawInput: {} },
+      startedAt: Date.now() - 23_000,
+    }
+    const { lastFrame } = renderApp(<TuiApp state={state([waiting])} handlers={noopHandlers()} />)
+    await settled(60)
+    const frame = lastFrame() ?? ''
+    // The count enters the sentence; the live line says what it waits for,
+    // how long it has waited, and the cap it was given.
+    expect(frame).toContain('Running 1 agent operation')
+    expect(frame).toMatch(/waiting for a teammate \d+s · up to 120s/)
+  })
+
+  it('counts every agent call as one operation, whatever the control kind', () => {
+    // Delegating, listing, messaging, interrupting read as one clause the way
+    // different shells read as `ran N shell commands`.
+    expect(episodeLabel(11, callsOf('bash', 'subagent', 'list_agents', 'send_message', 'interrupt_agent', 'spawn_teammate')))
+      .toBe('Thought for 11s, ran 1 shell command, ran 5 agent operations')
+    expect(runClause(callsOf('list_agents'))).toBe('ran 1 agent operation')
+    expect(runLabel(callsOf('send_message', 'interrupt_agent'))).toBe('Ran 2 agent operations')
+    // The live run reads the present tense like the shell clause does.
+    expect(runClause(callsOf('subagent', 'subagent'), true)).toBe('running 2 agent operations')
+  })
+
   it('drops the reasoning clause when nothing was thought', () => {
     expect(episodeLabel(0, callsOf('bash', 'bash'))).toBe('Ran 2 shell commands')
   })
@@ -140,16 +167,48 @@ describe('isFoldableCall', () => {
     expect(isFoldableCall({ ...read('c2', '/tmp/a'), name: 'edit' })).toBe(false)
   })
 
-  it('accepts exactly the five absorbed kinds', () => {
+  it('accepts the four working kinds and every agent operation', () => {
     // Thinking is handled separately; these are the tool calls an episode
-    // counts: commands, searches, reads.
-    for (const name of ['bash', 'pwsh', 'terminal', 'grep', 'glob', 'read', 'read_image']) {
+    // counts: commands, searches, reads, and the agent operations.
+    for (const name of [
+      'bash', 'pwsh', 'terminal', 'grep', 'glob', 'read', 'read_image',
+      'subagent', 'spawn_teammate', 'list_agents', 'send_message', 'interrupt_agent', 'wait_agent',
+    ]) {
       expect(isFoldableCall({ ...read('c1', '/tmp/a'), name }), name).toBe(true)
     }
     // Everything else keeps its own card.
-    for (const name of ['todo_write', 'subagent', 'web_search', 'skill', 'job_list']) {
+    for (const name of ['todo_write', 'web_search', 'skill', 'job_list']) {
       expect(isFoldableCall({ ...read('c2', '/tmp/a'), name }), name).toBe(false)
     }
+  })
+})
+
+describe('groupFrames: agent calls join the episode', () => {
+  const agent = (callId: string, description: string, settled = true): Frame => ({
+    kind: 'tool', seq: 5, turn: 1, step: 1, callId, name: 'subagent',
+    args: { description, prompt: `task for ${description}` },
+    call: { card: 'generic', title: description, rawInput: {} },
+    ...settled ? { resultContent: [{ type: 'text', text: 'started' }] } : {},
+  })
+
+  it('folds consecutive agent calls into one episode, not a separate group', () => {
+    const rows = groupFrames([agent('a1', 'one'), agent('a2', 'two')])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.kind).toBe('episode')
+  })
+
+  it('keeps an in-flight delegation in the run like a settled one', () => {
+    const rows = groupFrames([agent('a1', 'one'), agent('a2', 'two', false)])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.kind).toBe('episode')
+  })
+
+  it('breaks on an answer and on a failure', () => {
+    const answer = groupFrames([agent('a1', 'one'), assistant(3, 'here'), agent('a2', 'two')])
+    expect(answer.map(row => row.kind)).toEqual(['episode', 'frame', 'episode'])
+    const failed: Frame = { ...agent('a2', 'two') as Extract<Frame, { kind: 'tool' }>, isError: true }
+    const withFailure = groupFrames([agent('a1', 'one'), failed, agent('a3', 'three')])
+    expect(withFailure.map(row => row.kind)).toEqual(['episode', 'frame', 'episode'])
   })
 })
 

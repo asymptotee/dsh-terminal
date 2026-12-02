@@ -52,7 +52,7 @@ import {
 import { JobDetail, JobsList, SubagentPanel, TeamPanel, WorkflowPanel } from './panels.tsx'
 import { EpisodeRow, episodeRowHeight, FrameRow, frameKey, isFoldableCall, isLiveThinking, isReasoningOnly, isRunningCall, PlanDocument, planMarkdownOf } from './transcript.tsx'
 import type { EpisodePart } from './transcript.tsx'
-import { wrapToWidth } from './text-helpers.ts'
+import { trimNewline, wrapToWidth } from './text-helpers.ts'
 import { InputBar, PickerPopup, READ_ONLY_CHILD_NOTE } from './input-bar.tsx'
 import { useTerminalSize } from './use-terminal.ts'
 
@@ -184,7 +184,8 @@ function windowFrames(frames: readonly Frame[]): { hidden: number; visible: read
   return { hidden: frames.length - visible.length, visible }
 }
 
-/** One transcript row: a lone frame, or a whole episode of think-act work. */
+/** One transcript row: a lone frame, a whole episode of think-act work, or a
+ *  group of consecutive delegation calls. */
 export type TranscriptRow =
   | { readonly kind: 'frame'; readonly frame: Frame; readonly key: string }
   | { readonly kind: 'episode'; readonly parts: readonly EpisodePart[]; readonly key: string }
@@ -738,6 +739,10 @@ export function TuiApp({
     if (target === undefined) return undefined
     if (target.kind === 'frame') {
       const frame = target.frame
+      // An agent message opens only when it carries a body to reveal.
+      if (frame.kind === 'notice' && frame.agentMessage === true) {
+        return frame.body === undefined ? undefined : { row: target, scoped: scopedRowKey(target) }
+      }
       if (frame.kind !== 'assistant' || frame.thinking === undefined) return undefined
       // The live block always shows its body; toggle and hover serve settled ones.
       if (frame.streaming && frame.text === '') return undefined
@@ -766,6 +771,21 @@ export function TuiApp({
     const hit = collapsibleRowAt(position)
     if (hit === undefined) return
     const { row, scoped } = hit
+    // An agent message swaps its one-line account for the body below it — the
+    // account line goes away, so the delta is the body's rows minus that one.
+    if (row.kind === 'frame' && row.frame.kind === 'notice' && row.frame.agentMessage === true) {
+      const physicalRows = wrapToWidth(trimNewline(row.frame.body ?? ''), Math.max(1, columns - 4)).length
+      const staged = thinkingExpanded.has(scoped) ? 1 - physicalRows : physicalRows - 1
+      pendingScrollDelta.current += staged
+      hoverRecheckPending.current = true
+      setThinkingExpanded(current => {
+        const next = new Set(current)
+        if (next.has(scoped)) next.delete(scoped)
+        else next.add(scoped)
+        return next
+      })
+      return
+    }
     // Stage the toggle's exact content-height delta for the render-phase
     // scroll correction: the body's physical rows against the one header row.
     if (row.kind === 'frame' && row.frame.kind === 'assistant' && row.frame.thinking !== undefined) {
@@ -889,14 +909,14 @@ export function TuiApp({
             />
           )
           : (
-              <FrameRow
-                frame={row.frame}
-                approvalCallId={approvalOverlay?.callId}
-                thinkingExpanded={thinkingExpanded.has(scoped)}
-                thinkingHovered={hoveredRow === scoped}
-                thinkingRef={blockElRef(scoped)}
-              />
-            )}
+            <FrameRow
+              frame={row.frame}
+              approvalCallId={approvalOverlay?.callId}
+              thinkingExpanded={thinkingExpanded.has(scoped)}
+              thinkingHovered={hoveredRow === scoped}
+              thinkingRef={blockElRef(scoped)}
+            />
+          )}
       </Box>
     )
   }

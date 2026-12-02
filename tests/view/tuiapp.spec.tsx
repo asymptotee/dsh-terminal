@@ -144,6 +144,107 @@ describe('TuiApp rendering', () => {
     expect(truncateToWidth('anything', 0)).toBe('')        // no room: empty
   })
 
+  const agentFrame = (callId: string, description: string, prompt: string, settled = true): Frame => ({
+    kind: 'tool', seq: 5, turn: 1, step: 1, callId, name: 'subagent',
+    args: { description, prompt },
+    call: { card: 'generic', title: description, rawInput: {} },
+    ...settled ? { resultContent: [{ type: 'text', text: 'started' }] } : {},
+  })
+
+  it('counts agent-control calls in the episode sentence and shows the original cards when opened', async () => {
+    const call = (seq: number, name: string, args: Record<string, unknown>): Frame => ({
+      kind: 'tool', seq, turn: 1, step: 1, callId: `ac-${seq}`, name,
+      args, call: { card: 'generic', title: name, rawInput: args },
+      resultContent: [{ type: 'text', text: 'ok' }],
+    })
+    const frames = [
+      call(1, 'list_agents', {}),
+      call(2, 'send_message', { agent_id: 'child-1', message: '再看看有没有别的脚本' }),
+      call(3, 'interrupt_agent', { agent_id: 'child-2' }),
+    ]
+    const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={30} />)
+    await settled(60)
+    let text = app.lastFrame() ?? ''
+    // Collapsed: one episode sentence, one operation each.
+    expect(text).toContain('Ran 3 agent operations')
+    // Opened: the original tool cards, in order.
+    const row = text.split('\n').findIndex(line => line.includes('Ran 3 agent operations'))
+    app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+    await settled(80)
+    text = app.lastFrame() ?? ''
+    expect(text).toContain('● List_agents(list_agents)')
+    expect(text).toContain('● Send_message(send_message)')
+    expect(text).toContain('● Interrupt_agent(interrupt_agent)')
+  })
+
+  it('folds an agent message to a dim account and opens its body on click', async () => {
+    const message: Frame = {
+      kind: 'notice', seq: 9,
+      summary: 'Message from agent "summarizer"',
+      body: '【ten-lines.sh 总结】\n一、脚本做什么\n连续 10 条 echo。',
+      agentMessage: true,
+    }
+    const app = renderApp(<TuiApp state={state([message])} handlers={noopHandlers()} viewportRows={24} />)
+    await settled(60)
+    let text = app.lastFrame() ?? ''
+    // Collapsed: the dim account alone — no dot, no connector, no body.
+    expect(text).toContain('Message from agent "summarizer"')
+    // Two columns off the left edge, the transcript's shared lead.
+    expect(text.split('\n').find(line => line.includes('Message from agent'))?.startsWith('  Message from agent')).toBe(true)
+    expect(text).not.toContain('●')
+    expect(text).not.toContain('⎿')
+    expect(text).not.toContain('ten-lines.sh 总结')
+    // A click opens the body (no account line, no connector).
+    const row = text.split('\n').findIndex(line => line.includes('Message from agent'))
+    const expandCount = app.frames.length
+    app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+    await settled(80)
+    text = app.lastFrame() ?? ''
+    expect(text).toContain('【ten-lines.sh 总结】')
+    expect(text).toContain('一、脚本做什么')
+    expect(text).not.toContain('Message from agent')
+    expect(text).not.toContain('⎿')
+    // The body keeps the two-column lead too.
+    expect(text.split('\n').find(line => line.includes('【ten-lines.sh 总结】'))?.startsWith('  ')).toBe(true)
+    expect(app.frames.length - expandCount).toBe(1)
+    // A second click folds it back.
+    const bodyRow = text.split('\n').findIndex(line => line.includes('一、脚本做什么'))
+    app.stdin.write(`\x1b[<0;3;${bodyRow + 1}M`)
+    await settled(80)
+    expect(app.lastFrame()).toContain('Message from agent "summarizer"')
+  })
+
+  it('folds an agent call into the episode and opens to its original card', async () => {
+    const list = agentFrame('sa1', '探索 ten-lines.sh', '阅读 ten-lines.sh 的完整内容。')
+    const app = renderApp(<TuiApp state={state([list])} handlers={noopHandlers()} viewportRows={24} />)
+    await settled(60)
+    let text = app.lastFrame() ?? ''
+    // Collapsed: the episode sentence counts the operation like a shell call.
+    expect(text).toContain('Ran 1 agent operation')
+    expect(text).not.toContain('阅读 ten-lines.sh')
+    // Opened: the original tool card.
+    const row = text.split('\n').findIndex(line => line.includes('Ran 1 agent operation'))
+    app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+    await settled(80)
+    text = app.lastFrame() ?? ''
+    expect(text).toContain('● Subagent(探索 ten-lines.sh)')
+  })
+
+  it('keeps a failed delegation as the unfolded error card', async () => {
+    const failedFrame: Frame = {
+      kind: 'tool', seq: 5, turn: 1, step: 1, callId: 'sa2', name: 'subagent',
+      args: { description: '调研包结构', prompt: '调研包结构并报告。' },
+      call: { card: 'generic', title: '调研包结构', rawInput: {} },
+      resultContent: [{ type: 'text', text: 'failed: cannot resolve the child LLM route' }],
+      isError: true,
+    }
+    const { lastFrame } = renderApp(<TuiApp state={state([failedFrame])} handlers={noopHandlers()} />)
+    // The failure stays the standard red card — no folded sentence.
+    expect(lastFrame()).toContain('Subagent(调研包结构)')
+    expect(lastFrame()).toContain('failed: cannot resolve the child LLM route')
+    expect(lastFrame()).not.toContain('Launched 1 agent')
+  })
+
   it('shows a long tool invocation whole, wrapping with a hanging indent', async () => {
     const longCmd = 'echo ' + 'x'.repeat(150)
     const frames: Frame[] = [{
@@ -456,15 +557,22 @@ describe('TuiApp rendering', () => {
     }
     const { lastFrame, rerender } = renderApp(<TuiApp state={state([first, second])} handlers={noopHandlers()} />)
     await settled()
-    // A subagent hand-off is not one of the absorbed kinds, so both keep
-    // their own cards.
-    expect(lastFrame()).toContain('● Subagent(调查 subagent 包结构)')
-    expect(lastFrame()).not.toContain('started subagent child-1')
+    // Both delegation calls are consecutive and in flight: they join one
+    // episode, whose sentence counts the operations.
+    expect(lastFrame()).toContain('Running 2 agent operations')
     const settledFirst: Frame = { ...first, resultContent: [{ type: 'text', text: 'started subagent child-1' }] }
     rerender(<TuiApp state={state([settledFirst, second])} handlers={noopHandlers()} />)
     await settled()
-    // The result attaches to its own call, not to the sibling that overtook it.
-    expect(lastFrame()).toContain('started subagent child-1')
+    // The result attached to ITS OWN call: the sibling is still pending, so
+    // the episode still reads the present tense — a result that had landed on
+    // the sibling (or gone missing) could not leave exactly one of the pair
+    // open.
+    expect(lastFrame()).toContain('Running 2 agent operations')
+    // Settle the sibling too: the episode closes to the past tense.
+    const settledSecond: Frame = { ...second, resultContent: [{ type: 'text', text: 'started subagent child-2' }] }
+    rerender(<TuiApp state={state([settledFirst, settledSecond])} handlers={noopHandlers()} />)
+    await settled()
+    expect(lastFrame()).toContain('Ran 2 agent operations')
   })
 
   it('aligns continuation output lines under the connector text', async () => {

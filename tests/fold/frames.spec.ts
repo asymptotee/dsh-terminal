@@ -108,6 +108,141 @@ describe('fold: user echoes', () => {
   })
 })
 
+describe('fold: the agent-control calls keep their tool cards', () => {
+  const controlCall = (name: string, args: Record<string, unknown>): SessionEvent<'tool/call'> =>
+    ev('tool/call', {
+      turn: 1,
+      step: 1,
+      callId: ToolCallId('ac1'),
+      name,
+      arguments: JSON.stringify(args),
+    })
+
+  const controlResult = (text: string, isError = false): SessionEvent<'tool/result'> =>
+    ev('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({
+        callId: ToolCallId('ac1'),
+        content: [{ type: 'text', text }],
+        isError,
+      }),
+    })
+
+  const fold = (call: SessionEvent, result: SessionEvent): Frame | undefined => {
+    let state = createFrameState()
+    const dep = deps()
+    for (const event of [call, result]) state = foldEvent(state, event, dep).state
+    return state.frames[0]
+  }
+
+  it('leaves the agent-control results as their own content', () => {
+    // No rewrite and no side reading: the card renders exactly what the tool
+    // returned, which is what the expanded episode body shows.
+    const roster = fold(
+      controlCall('list_agents', { scope: 'children' }),
+      controlResult('child-2 [running] — 统计 echo 行数'),
+    )
+    expect(roster?.kind).toBe('tool')
+    if (roster?.kind === 'tool') {
+      expect(roster.resultContent?.[0]).toMatchObject({ type: 'text', text: 'child-2 [running] — 统计 echo 行数' })
+    }
+    const failed = fold(
+      controlCall('send_message', { agent_id: 'child-2', message: 'x' }),
+      controlResult('agent not found', true),
+    )
+    if (failed?.kind === 'tool') expect(failed.isError).toBe(true)
+  })
+})
+
+describe('fold: the subagent delegation card', () => {
+  // The subagent tool ships no presentation, so the call falls to the generic
+  // card; the fold titles it with the model-written delegation description and
+  // settles its activation result to a one-word status.
+  const call = (args: string): SessionEvent<'tool/call'> =>
+    ev('tool/call', {
+      turn: 1,
+      step: 1,
+      callId: ToolCallId('c1'),
+      name: 'subagent',
+      arguments: args,
+    })
+
+  const result = (text: string, isError = false, callId: ToolCallId = ToolCallId('c1')): SessionEvent<'tool/result'> =>
+    ev('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({
+        callId,
+        content: [{ type: 'text', text }],
+        isError,
+      }),
+    })
+
+  it('titles the card with the delegation description', () => {
+    const { state } = replay([
+      call('{"description":"探索 ten-lines.sh","prompt":"read the script"}'),
+      result('started subagent a2b901fd-277a-44ea-970c-786e52b1cce5'),
+    ])
+    const frame = state.frames[0]
+    expect(frame?.kind).toBe('tool')
+    if (frame?.kind === 'tool') {
+      expect(frame.call.card).toBe('generic')
+      expect(frame.call.title).toBe('探索 ten-lines.sh')
+    }
+  })
+
+  it('falls back to the tool name without a description', () => {
+    const { state } = replay([
+      call('{"prompt":"read the script"}'),
+      result('started subagent a2b901fd-277a-44ea-970c-786e52b1cce5'),
+    ])
+    const frame = state.frames[0]
+    if (frame?.kind === 'tool') expect(frame.call.title).toBe('subagent')
+  })
+
+  it('settles the activation to the bare started status', () => {
+    const { state } = replay([
+      call('{"description":"explore","prompt":"go"}'),
+      result('started subagent a2b901fd-277a-44ea-970c-786e52b1cce5'),
+    ])
+    const frame = state.frames[0]
+    expect(frame?.kind).toBe('tool')
+    if (frame?.kind === 'tool') {
+      expect(frame.resultContent?.[0]).toMatchObject({ type: 'text', text: 'started' })
+      expect(frame.isError).toBeUndefined()
+    }
+  })
+
+  it('prefaces a failed delegation with the bare failed status', () => {
+    const { state } = replay([
+      call('{"description":"explore","prompt":"go"}'),
+      result('cannot resolve the selected child LLM route because the `llm` service is unavailable', true),
+    ])
+    const frame = state.frames[0]
+    expect(frame?.kind).toBe('tool')
+    if (frame?.kind === 'tool') {
+      expect(frame.resultContent?.[0]).toMatchObject({
+        type: 'text',
+        text: 'failed: cannot resolve the selected child LLM route because the `llm` service is unavailable',
+      })
+      expect(frame.isError).toBe(true)
+    }
+  })
+
+  it('leaves other tools\' results untouched', () => {
+    const { state } = replay([
+      ev('tool/call', { turn: 1, step: 1, callId: ToolCallId('c2'), name: 'bash', arguments: '{"command":"ls"}' }),
+      result('started subagent something-else', false, ToolCallId('c2')),
+    ])
+    const frame = state.frames[0]
+    expect(frame?.kind).toBe('tool')
+    if (frame?.kind === 'tool') {
+      expect(frame.resultContent?.[0]).toMatchObject({ type: 'text', text: 'started subagent something-else' })
+    }
+  })
+})
+
 describe('fold: notices', () => {
   it('folds a notice-form injection into a notice frame with the source summary and remaining body', () => {
     const folded = foldEvent(
@@ -138,23 +273,26 @@ describe('fold: notices', () => {
     }])
   })
 
-  it('folds a relay-form injection with its opening text as the summary', () => {
+  it('folds a relay-form injection into a Message-from-agent account', () => {
     const folded = foldEvent(
       createFrameState(),
       ev('user/message', createUserMessage({
         content: [
-          { type: 'text', text: 'Background subagent child-1 reported:' },
+          { type: 'text', text: 'Agent child-1 sent a message: ' },
           { type: 'text', text: 'found the bug.' },
         ],
         source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-1' } as unknown as MessageSource,
       })),
       deps(),
     )
+    // The runtime's own preface (and the raw id inside it) never reaches the
+    // row: the sender is named, the body carries the message.
     expect(folded.state.frames).toEqual([{
       kind: 'notice',
       seq: 1,
-      summary: 'Background subagent child-1 reported:',
+      summary: 'Message from agent "child-1"',
       body: 'found the bug.',
+      agentMessage: true,
     }])
   })
 
@@ -181,8 +319,9 @@ describe('fold: notices', () => {
     expect(folded.state.frames).toEqual([{
       kind: 'notice',
       seq: 1,
-      summary: 'Message from judge',
+      summary: 'Message from agent "judge"',
       body: '裁决：正方更有说服力。',
+      agentMessage: true,
     }])
   })
 
@@ -401,7 +540,19 @@ describe('fold: notices', () => {
   })
 
   it('drops a notice injection with no displayable account', () => {
+    // A plugin notice with neither a summary nor text has nothing to say.
     const folded = foldEvent(
+      createFrameState(),
+      ev('user/message', createUserMessage({
+        content: [],
+        source: { kind: 'plugin-notice', form: 'notice' } as unknown as MessageSource,
+      })),
+      deps(),
+    )
+    expect(folded.lines).toEqual([])
+    expect(folded.state.frames).toEqual([])
+    // An agent relay names its sender even when the message body is empty.
+    const relay = foldEvent(
       createFrameState(),
       ev('user/message', createUserMessage({
         content: [],
@@ -409,8 +560,13 @@ describe('fold: notices', () => {
       })),
       deps(),
     )
-    expect(folded.lines).toEqual([])
-    expect(folded.state.frames).toEqual([])
+    expect(relay.state.frames).toEqual([{
+      kind: 'notice',
+      // The suite's seq counter is shared across events in one test.
+      seq: relay.state.frames[0]!.seq,
+      summary: 'Message from agent "child-1"',
+      agentMessage: true,
+    }])
   })
 
   // A tool-jobs settlement injects a single text block whose account is the

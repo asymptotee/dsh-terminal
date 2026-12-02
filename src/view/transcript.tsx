@@ -49,7 +49,13 @@ export function frameKey(frame: Frame): string {
 }
 
 /** One transcript frame, dispatched to its kind's view. */
-export function FrameRow({ frame, approvalCallId, thinkingExpanded, thinkingHovered, thinkingRef }: {
+export function FrameRow({
+  frame,
+  approvalCallId,
+  thinkingExpanded,
+  thinkingHovered,
+  thinkingRef,
+}: {
   frame: Frame
   approvalCallId: string | undefined
   /** This frame's settled thinking block was clicked back open. */
@@ -84,6 +90,30 @@ export function FrameRow({ frame, approvalCallId, thinkingExpanded, thinkingHove
       )
     }
     case 'notice':
+      // Another agent's message: the dim one-line account, its body on a
+      // click. Every other notice keeps the ● card with its body inline.
+      if (frame.agentMessage === true) {
+        if (!thinkingExpanded) {
+          return (
+            <Box paddingLeft={2}>
+              <Text dimColor={!thinkingHovered}>{frame.summary}</Text>
+            </Box>
+          )
+        }
+        // Open: the body alone on the episode body's band — the same device
+        // that makes a revealed episode read as one block.
+        return (
+          <Box ref={thinkingRef} flexDirection="column" width={width} backgroundColor={EPISODE_BODY_BACKGROUND}>
+            <Box flexDirection="column" paddingLeft={2}>
+              {frame.body === undefined
+                ? null
+                : wrapToWidth(trimNewline(frame.body), Math.max(1, width - 4)).map((line, index) => (
+                  <Text key={index} dimColor>{line === '' ? ' ' : line}</Text>
+                ))}
+            </Box>
+          </Box>
+        )
+      }
       return (
         <Box flexDirection="column">
           {frame.tone === 'warn'
@@ -245,10 +275,19 @@ export const READ_TOOL_NAMES: ReadonlySet<string> = new Set(['read', 'read_image
  * running commands, searching, reading files. They repeat, so they are the
  * ones worth counting.
  */
+/** Every tool that acts on the agent system: delegating, listing, messaging,
+ *  interrupting. The run sentence counts them as one kind — what a reader
+ *  needs is how much work went to agents, not which control call each one
+ *  was (the expanded body still shows the original card for every call). */
+export const AGENT_OPERATION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'subagent', 'spawn_teammate', 'list_agents', 'send_message', 'interrupt_agent', 'wait_agent',
+])
+
 export const FOLDABLE_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...SHELL_TOOL_NAMES,
   ...SEARCH_TOOL_NAMES,
   ...READ_TOOL_NAMES,
+  ...AGENT_OPERATION_TOOL_NAMES,
 ])
 
 /**
@@ -280,6 +319,9 @@ const RUN_GROUPS: readonly {
   { noun: 'pattern', past: 'searched for', present: 'searching for', matches: name => SEARCH_TOOL_NAMES.has(name) },
   { noun: 'shell command', past: 'ran', present: 'running', matches: name => SHELL_TOOL_NAMES.has(name) },
   { noun: 'file', past: 'read', present: 'reading', matches: name => READ_TOOL_NAMES.has(name) },
+  // The agent calls read like the shell ones but name their subject: `ran 5
+  // agent operations`.
+  { noun: 'agent operation', past: 'ran', present: 'running', matches: name => AGENT_OPERATION_TOOL_NAMES.has(name) },
 ]
 
 /** The bare count clause over a run, one clause per kind present, joined by
@@ -499,7 +541,9 @@ export function episodeRowHeight(
   // Collapsed: the sentence row plus whatever work is still live under it.
   const liveParts = parts.filter(part => part.kind === 'thinking' ? part.live : part.running)
   const seconds = parts.reduce((total, part) => total + (part.kind === 'thinking' ? part.thinking.seconds : 0), 0)
-  const calls = parts.flatMap(part => (part.kind === 'tool' ? [{ name: part.frame.name }] : []))
+  const calls = parts.flatMap(part => (part.kind === 'tool'
+    ? [{ name: part.frame.name }]
+    : []))
   const sentence = episodeLabel(seconds, calls, liveParts.length > 0)
   let rows = sentence === '' ? 0 : 1
   for (const part of liveParts) {
@@ -545,7 +589,9 @@ export function EpisodeRow({
   const seconds = parts.reduce((total, part) => total + (part.kind === 'thinking' ? part.thinking.seconds : 0), 0)
   // Every call the episode covers is counted; the verb says which of them have
   // finished (`ran` once all have, `running` while one is still in flight).
-  const calls = parts.flatMap(part => (part.kind === 'tool' ? [{ name: part.frame.name }] : []))
+  const calls = parts.flatMap(part => (part.kind === 'tool'
+    ? [{ name: part.frame.name }]
+    : []))
   // While the episode is still running, its in-flight work shows under the
   // header row even collapsed: the reasoning window and the command being
   // executed right now. The episode is where the work is happening, so a
@@ -619,10 +665,10 @@ export function EpisodeRow({
             </Box>
           )
           : (
-            /* Collapsed and running a command: the command itself under the
-               shared `⎿` connector, without the tool label — a shell run has
-               one shape of work, so `Bash(…)` would only restate the row's own
-               subject. It leaves this line the moment its card is built. */
+            /* Collapsed and running a call: a shell call shows the command
+               itself, a wait shows what it is waiting for and for how long
+               it has been waiting — the one place the model is visibly
+               stuck. Either leaves this line the moment its card is built. */
             <Box
               key={`running:${part.frame.callId}`}
               flexDirection="column"
@@ -630,7 +676,7 @@ export function EpisodeRow({
             >
               <Text>
                 <Text dimColor>{'  ⎿  '}</Text>
-                <Text dimColor>{shellInvocation(part.frame)}</Text>
+                <Text dimColor>{liveCallLine(part.frame)}</Text>
               </Text>
             </Box>
           ))}
@@ -740,6 +786,23 @@ function BlinkingDot(): React.JSX.Element {
     return () => { clearInterval(timer) }
   }, [])
   return on ? <Text dimColor>●</Text> : <Text> </Text>
+}
+
+/**
+ * The live line an in-flight call shows under the episode's sentence. A shell
+ * call shows its command; a wait shows what it waits for, how long it has
+ * been waiting, and the cap it was given (`waiting for a teammate 23s · up to
+ * 120s`) — a wait is the one call whose whole fact is elapsed time.
+ * @param frame - the in-flight call.
+ * @param now - the current clock for the wait's elapsed figure.
+ * @returns the line's text.
+ */
+function liveCallLine(frame: Extract<Frame, { kind: 'tool' }>, now = Date.now()): string {
+  if (frame.name !== 'wait_agent') return shellInvocation(frame)
+  const args = typeof frame.args === 'object' && frame.args !== null ? frame.args as Record<string, unknown> : {}
+  const cap = typeof args.timeout_ms === 'number' ? Math.round(args.timeout_ms / 1000) : 30
+  const elapsed = Math.max(0, Math.round((now - (frame.startedAt ?? now)) / 1000))
+  return `waiting for a teammate ${elapsed}s · up to ${cap}s`
 }
 
 /**
