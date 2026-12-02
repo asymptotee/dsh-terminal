@@ -522,23 +522,35 @@ export function TuiApp({
     submitKeepPlanning('')
   }
   const onPlanTextChange = (text: string): void => { setPlanFeedback(text) }
-  // The all-completed team board's hide flag lives here, not in TeamPanel:
-  // TeamPanel unmounts while an approval question owns the screen bottom, and
-  // the hide must survive that round trip — the linger timer keeps running
-  // here, so the board stays hidden afterwards. A reopened or new task
+  // The all-completed team's hide flag lives here, not in TeamPanel: TeamPanel
+  // unmounts while an approval question owns the screen bottom, and the hide
+  // must survive that round trip — the linger timer keeps running here, so the
+  // whole panel stays hidden afterwards. A reopened task or a new member
   // cancels the hide.
+  //
+  // The finished board is the end of the team, not just of its task section:
+  // once every task is done and no teammate is still resident (a settled row
+  // drops its live runtime), the roster has nothing left to say — an
+  // unchanging cast list that follows the reader down the transcript forever.
+  // So the whole panel hides, the workflow panel's rule. A team without a
+  // board keeps its roster: there is no completion to wait for.
   const teamTasks = view?.team?.tasks
+  const teamMembers = view?.team?.members
   const teamAllDone = teamTasks !== undefined && teamTasks.length > 0
     && teamTasks.every(task => task.status === 'completed')
-  const [teamBoardHidden, setTeamBoardHidden] = useState(false)
+    && (teamMembers ?? []).every(member => member.startedAt === undefined && member.phase !== 'provisioning')
+  const [teamHidden, setTeamHidden] = useState(false)
   React.useEffect(() => {
     if (!teamAllDone) {
-      setTeamBoardHidden(false)
+      setTeamHidden(false)
       return
     }
-    const timer = setTimeout(() => setTeamBoardHidden(true), completedLingerMs ?? COMPLETED_BOARD_LINGER_MS)
+    const timer = setTimeout(() => setTeamHidden(true), completedLingerMs ?? COMPLETED_BOARD_LINGER_MS)
     return () => clearTimeout(timer)
   }, [teamAllDone, completedLingerMs])
+  // A held cursor suppresses the hide so the arrows never drive an invisible
+  // panel — the workflow panel's own rule.
+  const teamVisible = view?.team !== undefined && !(teamHidden && view?.teamSelected === undefined)
   // The workflow panel hides the same way once every run settles; a new run
   // arriving flips allSettled and cancels the hide automatically. A held
   // cursor suppresses the hide so the arrows never drive an invisible panel.
@@ -1142,12 +1154,11 @@ export function TuiApp({
                 />
               )
               : null}
-            {view?.team !== undefined
+            {teamVisible
               ? (
                 <TeamPanel
-                  team={view.team}
-                  selected={view.teamSelected}
-                  tasksHidden={teamBoardHidden}
+                  team={view!.team!}
+                  selected={view?.teamSelected}
                   {...(opened === undefined ? {} : { openChildId: opened.childId })}
                 />
               )

@@ -111,7 +111,7 @@ describe('subagent panel', () => {
     expect(mixedFrame).toContain('open thing')
   })
 
-  it('lingers the all-completed board, then keeps it hidden across a child-view round trip', async () => {
+  it('lingers the settled team, then hides the whole panel and keeps it hidden across a child-view round trip', async () => {
     const team: TeamPanelInfo = {
       members: [{ name: 'lead', description: 'lead', phase: 'active' }],
       tasks: [{ subject: 'done thing', status: 'completed', ownerName: 'lead', blocked: false }],
@@ -124,10 +124,14 @@ describe('subagent panel', () => {
     expect(app.lastFrame() ?? '').toContain('done thing')
     await settled(200)
     let frame = app.lastFrame() ?? ''
-    expect(frame).toContain('Teammates · 1')
+    // The finished board ends the team: the roster goes with it, so no dead
+    // cast list follows the reader down the rest of the transcript.
+    expect(frame).not.toContain('Teammates ·')
     expect(frame).not.toContain('Tasks ·')
+    expect(frame).not.toContain('done thing')
+    expect(frame).not.toContain('lead')
     // Enter the child transcript and Esc back: TeamPanel unmounts while the
-    // child view is open, but the hide flag lives in TuiApp — the board must
+    // child view is open, but the hide flag lives in TuiApp — the panel must
     // not come back on return.
     const child = state([{ kind: 'user', seq: 1, text: 'child line' }])
     app.rerender(
@@ -142,9 +146,39 @@ describe('subagent panel', () => {
     app.rerender(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />)
     await settled()
     frame = app.lastFrame() ?? ''
-    expect(frame).toContain('Teammates · 1')
+    expect(frame).not.toContain('Teammates ·')
     expect(frame).not.toContain('Tasks ·')
-    expect(frame).not.toContain('done thing')
+  })
+
+  it('keeps the panel while a teammate is still resident even if every task is done', async () => {
+    // A finished board with a live member is not the end of the team: the row
+    // still carries a live clock, so hiding it would drop a running worker.
+    const team: TeamPanelInfo = {
+      members: [
+        { name: 'lead', description: 'lead', phase: 'active' },
+        { name: 'reviewer', description: '审 diff', phase: 'active', startedAt: Date.now() - 5_000, inputTokens: 120 },
+      ],
+      tasks: [{ subject: 'done thing', status: 'completed', ownerName: 'lead', blocked: false }],
+    }
+    const app = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />)
+    await settled(200)
+    const frame = app.lastFrame() ?? ''
+    expect(frame).toContain('Teammates · 2')
+    expect(frame).toContain('reviewer')
+    expect(frame).toContain('Tasks · 1')
+  })
+
+  it('keeps a roster with no task board up, and never hides it', async () => {
+    // No board means no completion to wait for: the roster is the only
+    // content and stays until the team itself goes away.
+    const team: TeamPanelInfo = {
+      members: [{ name: 'lead', description: 'lead', phase: 'active' }],
+      tasks: [],
+    }
+    const app = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />)
+    await settled(200)
+    const frame = app.lastFrame() ?? ''
+    expect(frame).toContain('Teammates · 1')
   })
 
   it('hides the team panel when there is no team', () => {

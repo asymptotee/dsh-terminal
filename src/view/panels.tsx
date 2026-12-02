@@ -108,14 +108,11 @@ export function SubagentPanel({
 export function TeamPanel({
   team,
   selected,
-  tasksHidden,
   openChildId,
 }: {
   team: TeamPanelInfo
   /** The ❯ cursor's row index over [main, ...members]; undefined keeps focus elsewhere. */
   selected: number | undefined
-  /** The all-done board's hide flag, owned by TuiApp so it survives view switches. */
-  tasksHidden: boolean
   /** The child transcript currently open; its row wears the ● (main's when undefined). */
   openChildId?: string
 }): React.JSX.Element {
@@ -214,7 +211,7 @@ export function TeamPanel({
         )
       })}
       {hiddenMembers > 0 ? <Text dimColor>    … {hiddenMembers} more</Text> : null}
-      {team.tasks.length > 0 && !tasksHidden ? (
+      {team.tasks.length > 0 ? (
         // marginTop keeps a blank row between the roster and the task board —
         // only when a roster is actually above it (a task-only team leads with
         // the board directly).
