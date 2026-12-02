@@ -1,6 +1,7 @@
 /** TuiApp rendering: transcript frames, the fullscreen window, and the chrome band. */
 
 import { describe, expect, it, vi } from 'vitest'
+import chalk from 'chalk'
 import os from 'node:os'
 import stringWidth from 'string-width'
 import { Box } from 'ink'
@@ -8,7 +9,7 @@ import { TuiApp, padToWidth, truncateToWidth } from '../../src/view/renderer.tsx
 import type { RenderView } from '../../src/view/renderer.tsx'
 import { FrameRow } from '../../src/view/transcript.tsx'
 import type { Frame, FrameState } from '../../src/fold/frames.ts'
-import { noopHandlers, openShellRun, renderApp, settled, state } from '../helpers/render.tsx'
+import { noopHandlers, openShellRun, renderApp, renderRaw, settled, state } from '../helpers/render.tsx'
 
 describe('TuiApp rendering', () => {
   it('renders the empty stream with the input marker', () => {
@@ -456,6 +457,33 @@ describe('TuiApp rendering', () => {
     expect(frame).toContain('idea 1\n')
     expect(frame).toContain('idea 5')
     expect(frame).toContain('idea 10')
+  })
+
+  it('paints the expanded reasoning on the same band an opened episode uses', async () => {
+    // Both kinds of reveal are the same device, so the opened block wears the
+    // episode body's `#303030` across the full width. ink fills the band cell
+    // by cell through chalk, so the assertion reads the raw escapes.
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const raw = renderRaw(expandedRow(thinkingFrame('one short line')))
+      const band = raw.split('\n').find(line => line.includes('one short line')) ?? ''
+      expect(band).toContain('[48;2;48;48;48m')
+      // Content this short can only reach the terminal edge by the fill.
+      expect(band).toMatch(/\s{60,}\u001b\[49m\s*$/)
+      // The live stream is not a recalled block: it keeps its plain surface.
+      const live = renderRaw(
+        <FrameRow
+          frame={thinkingFrame('live idea', { streaming: true, text: '', thinking: { text: 'live idea', startedAt: 0, seconds: 1 } })}
+          approvalCallId={undefined}
+          thinkingExpanded={false}
+          thinkingHovered={false}
+        />,
+      )
+      expect(live).not.toContain('[48;2;48;48;48m')
+    } finally {
+      chalk.level = previous
+    }
   })
 
   it('keeps an empty reasoning paragraph occupying its row when expanded', () => {

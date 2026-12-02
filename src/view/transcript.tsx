@@ -181,8 +181,8 @@ export function FrameRow({
  *  thought runs. Once thinking ends the block collapses to the one dim
  *  `Thought for Ns` row, lifting out of the dim under the pointer's hover; a
  *  click swaps the row for the reasoning in full — the open block is content
- *  alone, no header — and a click on the content collapses it back. Toggle and
- *  hover both hit-test in the renderer. */
+ *  alone, no header, on the episode body's dark band — and a click on the
+ *  content collapses it back. Toggle and hover both hit-test in the renderer. */
 function ThinkingBlock({
   thinking,
   live,
@@ -213,9 +213,23 @@ function ThinkingBlock({
   // width (CJK rows occupy two columns) — a char-count wrap would overflow
   // the budget and ink's own re-wrap would strand the excess on the rule's
   // column, fusing content onto the line.
-  const contentWidth = Math.max(1, useTerminalWidth() - (live ? 4 : 2))
+  const width = useTerminalWidth()
+  const contentWidth = Math.max(1, width - (live ? 4 : 2))
   const physical = showBody ? wrapToWidth(thinking.text, contentWidth) : []
   const windowed = live ? physical.slice(-THOUGHT_WINDOW_LINES) : physical
+  const body = (
+    /* The body indents two columns onto the header's text column; live,
+       a `│ ` rule leads each row there, marking the reasoning as an
+       in-flight stream. The settled block the click opens stays plain. */
+    <Box flexDirection="column" marginLeft={2}>
+      {/* An empty paragraph still occupies its row: a zero-width Text
+          collapses to zero height, which would both drop the paragraph
+          break and desynchronize the toggle's predicted height delta. */}
+      {windowed.map((line, index) => (
+        <Text key={index} dimColor>{live ? `│ ${line === '' ? ' ' : line}` : (line === '' ? ' ' : line)}</Text>
+      ))}
+    </Box>
+  )
   return (
     <Box flexDirection="column" {...(blockRef === undefined ? {} : { ref: blockRef })}>
       {/* The open block is the reasoning alone: the header only leads the
@@ -227,20 +241,13 @@ function ThinkingBlock({
           : hovered
             ? <Text>  Thought for {thinking.seconds}s</Text>
             : <Text dimColor>  Thought for {thinking.seconds}s</Text>}
+      {/* A block the click opened sits on the episode body's band, so both
+          kinds of reveal read as the same device; the live stream stays
+          plain — it is the working surface, not a recalled block. */}
       {showBody
-        ? (
-          /* The body indents two columns onto the header's text column; live,
-             a `│ ` rule leads each row there, marking the reasoning as an
-             in-flight stream. The settled block the click opens stays plain. */
-          <Box flexDirection="column" marginLeft={2}>
-            {/* An empty paragraph still occupies its row: a zero-width Text
-                collapses to zero height, which would both drop the paragraph
-                break and desynchronize the toggle's predicted height delta. */}
-            {windowed.map((line, index) => (
-              <Text key={index} dimColor>{live ? `│ ${line === '' ? ' ' : line}` : (line === '' ? ' ' : line)}</Text>
-            ))}
-          </Box>
-        )
+        ? (expanded
+          ? <Box flexDirection="column" width={width} backgroundColor={EPISODE_BODY_BACKGROUND}>{body}</Box>
+          : body)
         : null}
     </Box>
   )
