@@ -283,11 +283,21 @@ export const READ_TOOL_NAMES: ReadonlySet<string> = new Set(['read', 'read_image
  * ones worth counting.
  */
 /** Every tool that acts on the agent system: delegating, listing, messaging,
- *  interrupting. The run sentence counts them as one kind — what a reader
- *  needs is how much work went to agents, not which control call each one
- *  was (the expanded body still shows the original card for every call). */
+ *  interrupting, and the shared task board. The run sentence counts them as
+ *  one kind — what a reader needs is how much work went to agents, not which
+ *  control call each one was (the expanded body still shows the original card
+ *  for every call). */
 export const AGENT_OPERATION_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'subagent', 'spawn_teammate', 'list_agents', 'send_message', 'interrupt_agent', 'wait_agent',
+  'subagent',
+  'spawn_teammate',
+  'list_agents',
+  'send_message',
+  'interrupt_agent',
+  'wait_agent',
+  'team_task_create',
+  'team_task_list',
+  'team_task_get',
+  'team_task_update',
 ])
 
 export const FOLDABLE_TOOL_NAMES: ReadonlySet<string> = new Set([

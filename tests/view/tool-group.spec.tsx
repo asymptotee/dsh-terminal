@@ -107,6 +107,10 @@ describe('episodeLabel', () => {
     // different shells read as `ran N shell commands`.
     expect(episodeLabel(11, callsOf('bash', 'subagent', 'list_agents', 'send_message', 'interrupt_agent', 'spawn_teammate')))
       .toBe('Thought for 11s, ran 1 shell command, ran 5 agent operations')
+    // The shared task board is the same kind of work: a reader counts what
+    // went to agents, not which board call each one was.
+    expect(runClause(callsOf('team_task_create', 'team_task_list', 'team_task_get', 'team_task_update')))
+      .toBe('ran 4 agent operations')
     expect(runClause(callsOf('list_agents'))).toBe('ran 1 agent operation')
     expect(runLabel(callsOf('send_message', 'interrupt_agent'))).toBe('Ran 2 agent operations')
     // The live run reads the present tense like the shell clause does.
@@ -169,10 +173,12 @@ describe('isFoldableCall', () => {
 
   it('accepts the four working kinds and every agent operation', () => {
     // Thinking is handled separately; these are the tool calls an episode
-    // counts: commands, searches, reads, and the agent operations.
+    // counts: commands, searches, reads, the agent controls, and the shared
+    // task board — all of them work spent on agents.
     for (const name of [
       'bash', 'pwsh', 'terminal', 'grep', 'glob', 'read', 'read_image',
       'subagent', 'spawn_teammate', 'list_agents', 'send_message', 'interrupt_agent', 'wait_agent',
+      'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
     ]) {
       expect(isFoldableCall({ ...read('c1', '/tmp/a'), name }), name).toBe(true)
     }
@@ -201,6 +207,26 @@ describe('groupFrames: agent calls join the episode', () => {
     const rows = groupFrames([agent('a1', 'one'), agent('a2', 'two', false)])
     expect(rows).toHaveLength(1)
     expect(rows[0]?.kind).toBe('episode')
+  })
+
+  it('folds the shared task board calls into the same episode', () => {
+    // The board is agent work too: create, list, get and update join the run
+    // rather than each standing as its own card.
+    const taskCall = (callId: string, name: string, args: Record<string, unknown>): Frame => ({
+      kind: 'tool', seq: 6, turn: 1, step: 1, callId, name,
+      args, call: { card: 'generic', title: name, rawInput: args },
+      resultContent: [{ type: 'text', text: '{"id":"T-1","status":"pending","ready":true,"blockedBy":[]}' }],
+    })
+    const rows = groupFrames([
+      taskCall('t1', 'team_task_create', { subject: '写设计', description: '摸清 data/ 结构后产出模块划分' }),
+      taskCall('t2', 'team_task_list', { status: 'pending' }),
+      taskCall('t3', 'team_task_get', { task_id: 'T-1' }),
+      taskCall('t4', 'team_task_update', { task_id: 'T-1', expected_revision: 1, action: 'claim' }),
+    ])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.kind).toBe('episode')
+    if (rows[0]?.kind !== 'episode') return
+    expect(rows[0].parts).toHaveLength(4)
   })
 
   it('breaks on an answer and on a failure', () => {
