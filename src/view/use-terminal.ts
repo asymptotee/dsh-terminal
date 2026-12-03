@@ -5,11 +5,24 @@
  * @module dsh-terminal/src/use-terminal
  */
 
+import { createContext, useContext } from 'react'
 import { useStdout } from 'ink'
 
-/** The terminal columns, with a sane non-TTY fallback. */
+/**
+ * The width a transcript subtree actually has. A column that shares the
+ * screen with a side panel is narrower than the terminal, and every row inside
+ * it — user echoes padded to full width, rules, wrapped prose — must measure
+ * against the column it lives in, not the screen. Absent (the normal case),
+ * consumers fall back to the terminal's own width.
+ */
+export const TerminalWidthContext = createContext<number | undefined>(undefined)
+
+/** The width available where this hook runs: the enclosing column when one is
+ *  scoped, else the terminal's, with a sane non-TTY fallback. */
 export function useTerminalWidth(fallback = 80): number {
+  const scoped = useContext(TerminalWidthContext)
   const { stdout } = useStdout()
+  if (scoped !== undefined) return scoped
   return typeof stdout.columns === 'number' && stdout.columns > 0 ? stdout.columns : fallback
 }
 

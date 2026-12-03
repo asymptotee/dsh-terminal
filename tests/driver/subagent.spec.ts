@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import { bench } from '../helpers/bench.ts'
 
 describe('subagent panel', () => {
-  it('lists a direct child with its descriptor label, activity, and tokens', async () => {
+  it('lists a direct child with its descriptor label, activity, and this turn\'s output tokens', async () => {
     const test = await bench({ afterPrompt: () => {} })
     const child = test.ctx.sessions.create(SessionId('child-1'), {
       meta: { parentSession: test.agent.session.id, origin: 'subagent' },
@@ -34,7 +34,10 @@ describe('subagent panel', () => {
       childId: 'child-1',
       label: '调研包结构',
       activity: 'grep',
-      inputTokens: 150,
+      // The child's current-turn generated output, not the step's prompt: the
+      // panel figure reads like the main agent's heartbeat note, so a long run
+      // does not inflate it by re-counting the replayed context.
+      outputTokens: 5,
       fading: false,
     })])
     test.handlers.onExit()
@@ -231,6 +234,46 @@ describe('subagent panel', () => {
     expect(test.views.at(-1)?.openSubagent?.childId).toBe('child-r')
     expect(test.views.at(-1)?.panelNav).toBe(true)
     expect(test.views.at(-1)?.subagentSelected).toBe(1)
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('wraps the team cursor from the last member back to the lead row', async () => {
+    const test = await bench({
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam'
+          ? {
+            members: [
+              { id: 'm-1', name: 'implementer', description: '实现', phase: 'active' },
+              { id: 'm-2', name: 'tester', description: '测试', phase: 'active' },
+            ],
+            tasks: [],
+          }
+          : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    for (const id of ['m-1', 'm-2']) {
+      const child = test.ctx.sessions.create(SessionId(id), {
+        meta: { parentSession: test.agent.session.id, origin: 'subagent' },
+      })
+      child.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: id })
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    test.handlers.onPanelOpen()
+    expect(test.views.at(-1)?.teamSelected).toBe(0)
+    // ↓ walks lead → m-1 → m-2, then wraps to the lead row: the roster is a
+    // ring, so the way home is one more step instead of a dead end.
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.teamSelected).toBe(1)
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.teamSelected).toBe(2)
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.teamSelected).toBe(0)
+    // ↑ on the lead row still leaves the panel (the entry gesture's reverse).
+    test.handlers.onPanelMove(-1)
+    expect(test.views.at(-1)?.teamSelected).toBeUndefined()
     test.handlers.onExit()
     await test.exited
     await test.ctx.fiber.dispose()

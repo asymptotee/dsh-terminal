@@ -62,7 +62,6 @@ export function InputBar({
   commands = [],
   picker,
   status,
-  statusHint,
 }: {
   handlers: InputHandlers
   approvalPending: boolean
@@ -133,9 +132,6 @@ export function InputBar({
   /** The footer facts; the completion menu opens above the box and never
    *  displaces them. */
   status?: StatusInfo
-  /** Panel key hints trailing the permission row of the footer (the workflow
-   *  panel's navigation keys, shown in the main and child views alike). */
-  statusHint?: string
 }): React.JSX.Element {
   // A ref mirror keeps the key handler's reads fresh even when several keys
   // land inside one render cycle (ink throttles re-renders).
@@ -654,7 +650,7 @@ export function InputBar({
           ❯ {truncateToWidth(childReadOnlyNote ?? READ_ONLY_CHILD_NOTE, Math.max(0, width - 2))}
         </Text>
         {readOnlyRule}
-        <StatusBar status={status} {...(statusHint === undefined ? {} : { hint: statusHint })} />
+        <StatusBar status={status} />
       </Box>
     )
   }
@@ -766,7 +762,7 @@ export function InputBar({
           </>
         )}
       {rule}
-      <StatusBar status={status} {...(statusHint === undefined ? {} : { hint: statusHint })} />
+      <StatusBar status={status} />
     </Box>
   )
 }

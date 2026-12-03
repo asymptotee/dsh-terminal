@@ -55,11 +55,8 @@ function JobsSegment({ summary }: { summary: StatusJobsSummary }): React.JSX.Ele
 /** The fixed footer: model, session, working state, context usage, and scrollback hint. */
 export function StatusBar({
   status,
-  hint,
 }: {
   status: StatusInfo | undefined
-  /** Panel key hints trailing the permission row (workflow navigation). */
-  hint?: string
 }): React.JSX.Element {
   if (status === undefined) return <></>
   const jobs = status.jobs
@@ -78,12 +75,11 @@ export function StatusBar({
           {status.context !== undefined ? ` · context: ${formatContext(status.context)}` : ''}
         </Text>
       </Box>
-      {status.mode !== undefined || status.planMode === true || hint !== undefined || jobs !== undefined
+      {status.mode !== undefined || status.planMode === true || jobs !== undefined
         ? (
           // No dimColor on the row itself: ANSI dim would inherit into the
           // colored mode segment and mute its preset color. The mode wears
-          // full brightness; the cycle affordance and the panel hints dim
-          // individually.
+          // full brightness; the cycle affordance dims individually.
           <Text>
             {status.mode !== undefined
               ? (
@@ -110,10 +106,6 @@ export function StatusBar({
               ? <Text dimColor> · </Text>
               : null}
             {jobs === undefined ? null : <JobsSegment summary={jobs} />}
-            {(status.mode !== undefined || status.planMode === true || jobs !== undefined) && hint !== undefined
-              ? <Text dimColor> · </Text>
-              : null}
-            {hint !== undefined ? <Text dimColor>({hint})</Text> : null}
           </Text>
         )
         : null}

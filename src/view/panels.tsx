@@ -18,18 +18,37 @@ import type {
   JobsListView,
   SubagentRow,
   TeamPanelInfo,
+  TeamTaskRow,
   WorkflowMemberRow,
   WorkflowPhaseGroup,
   WorkflowPanelInfo,
   WorkflowRunRow,
   WorkflowRunStatus,
 } from './view-types.ts'
-import { formatElapsed, formatTokenCount, padToWidth, truncateToWidth } from './text-helpers.ts'
+import { formatElapsed, formatTokenCount, padToWidth, truncateToWidth, wrapToWidth } from './text-helpers.ts'
 import { useTerminalSize, useTerminalWidth } from './use-terminal.ts'
 
 /** Panel rows beyond this cap are elided with a hint row, keeping the chrome
  *  band bounded; the window follows the arrow selection. */
 export const PANEL_MAX_ROWS = 8
+
+/** The task column's share of the terminal width. A fixed width either eats a
+ *  narrow terminal or looks lost on a wide one, so the column tracks the
+ *  screen: a quarter of it, clamped so the board always fits a readable
+ *  subject and never crowds the transcript on a very wide display. */
+export const TASK_COLUMN_RATIO = 0.2
+export const TASK_COLUMN_MIN_WIDTH = 24
+export const TASK_COLUMN_MAX_WIDTH = 36
+
+/** The board column's own width (before its fence and padding) at this
+ *  terminal width. */
+export function taskColumnWidth(columns: number): number {
+  return Math.min(TASK_COLUMN_MAX_WIDTH, Math.max(TASK_COLUMN_MIN_WIDTH, Math.round(columns * TASK_COLUMN_RATIO)))
+}
+
+/** Below this terminal width the task column is dropped: the transcript needs
+ *  the room more than the board does. */
+export const TASK_COLUMN_MIN_TERMINAL = 100
 
 /** Fraction of the terminal width a panel row's activity may occupy before it
  *  is truncated, keeping a clear gap before the right-aligned elapsed/tokens. */
@@ -76,7 +95,7 @@ export function SubagentPanel({
         const label = truncateToWidth(isMain ? 'main' : row.label, Math.max(4, Math.floor(width * 0.4)))
         const elapsed = isMain
           ? ''
-          : `${formatElapsed(Date.now() - row.startedAt)} · ↓ ${formatTokenCount(row.inputTokens)} tokens`
+          : `${formatElapsed(Date.now() - row.startedAt)} · ↓ ${formatTokenCount(row.outputTokens)} tokens`
         // Clamp the activity so the row stays on one line with a clear gap
         // before the right-aligned elapsed/tokens: the smaller of (terminal
         // width minus label/elapsed/spacing) and PANEL_ACTIVITY_RATIO of width.
@@ -118,24 +137,21 @@ export function TeamPanel({
 }): React.JSX.Element {
   const width = useTerminalWidth()
   // Index 0 is the main row; member rows start at 1 and window around the
-  // member selection (roster head when unselected); tasks keep their reading
-  // order from the top. Both cap at PANEL_MAX_ROWS so the chrome band stays
-  // bounded.
+  // member selection (roster head when unselected). The cap keeps the chrome
+  // band bounded. The task board is not here: it owns the transcript area's
+  // right-hand column, where its growth costs the transcript width instead of
+  // the transcript's own rows.
   const memberSelected = selected === undefined || selected === 0 ? undefined : selected - 1
   const start = team.members.length <= PANEL_MAX_ROWS || memberSelected === undefined
     ? 0
     : Math.min(Math.max(0, memberSelected - Math.floor(PANEL_MAX_ROWS / 2)), team.members.length - PANEL_MAX_ROWS)
   const visibleMembers = team.members.slice(start, start + PANEL_MAX_ROWS)
   const hiddenMembers = team.members.length - visibleMembers.length
-  const visibleTasks = team.tasks.slice(0, PANEL_MAX_ROWS)
-  const hiddenTasks = team.tasks.length - visibleTasks.length
   return (
     <Box flexDirection="column" marginBottom={1}>
       {/* The two-column lead puts the section headers on the panels' shared
           header column (the Workflow run header and the status footer's
           indent); member rows keep the flush-left cursor column. */}
-      {/* The key hints live on the status bar's permission row, exactly
-          like the workflow panel's — the header keeps just its count. */}
       {/* A lead that has only planned tasks (no workers spawned yet) shows
           just the task board below — the empty roster section and its lone
           lead row would read as noise, and team navigation is inert until
@@ -144,7 +160,7 @@ export function TeamPanel({
         ? (
           <>
             <Text>
-              {'  '}Teammates · {team.members.length}
+              {'  '}<Text color="#a5d8ff">Agent Team</Text><Text dimColor> · {team.members.length + 1} members</Text>
             </Text>
             {/* The lead row is the way home: Enter on it closes to the main view.
                 The ● shows which transcript is open — the lead's own when no
@@ -175,7 +191,7 @@ export function TeamPanel({
         // Clamp the name so a long member name cannot wrap the row past one line.
         const name = truncateToWidth(member.name, Math.max(4, Math.floor(width * 0.3)))
         const elapsed = member.startedAt !== undefined
-          ? `${formatElapsed(Date.now() - member.startedAt)} · ↓ ${formatTokenCount(member.inputTokens ?? 0)} tokens`
+          ? `${formatElapsed(Date.now() - member.startedAt)} · ↓ ${formatTokenCount(member.outputTokens ?? 0)} tokens`
           : ''
         // Clamp the activity so the row stays on one line with a clear gap
         // before the right-aligned elapsed/tokens: the smaller of (terminal
@@ -211,34 +227,105 @@ export function TeamPanel({
         )
       })}
       {hiddenMembers > 0 ? <Text dimColor>    … {hiddenMembers} more</Text> : null}
-      {team.tasks.length > 0 ? (
-        // marginTop keeps a blank row between the roster and the task board —
-        // only when a roster is actually above it (a task-only team leads with
-        // the board directly).
-        <Box flexDirection="column" marginTop={team.members.length > 0 ? 1 : 0}>
-          <Text>{'  '}Tasks · {team.tasks.length}</Text>
-          {visibleTasks.map((task, index) => {
-            const mark = task.status === 'completed'
-              ? <Text color="green">✔</Text>
-              : task.status === 'in_progress'
-                ? <Text color="#a5d8ff">◼</Text>
-                : task.blocked
-                  ? <Text dimColor>⊘</Text>
-                  : <Text dimColor>◻</Text>
-            const meta = `(${task.ownerName ?? 'unowned'} · ${task.status})`
-            // Clamp the subject so the task row stays one physical line
-            // (8 absorbs the four-column child indent plus mark and gaps).
-            const subject = truncateToWidth(task.subject, Math.max(4, width - stringWidth(meta) - 8))
-            return (
-              <Box key={index}>
-                <Text>    {mark} {subject} </Text>
-                <Text dimColor>{meta}</Text>
-              </Box>
-            )
-          })}
-          {hiddenTasks > 0 ? <Text dimColor>    … {hiddenTasks} more</Text> : null}
-        </Box>
-      ) : null}
+    </Box>
+  )
+}
+
+/** The task board, as the full-height leading column of the screen. The
+ *  roster, workflow and subagent panels keep their place in the bottom chrome
+ *  band; only the board moves aside, because it is the section that grows with
+ *  the work and crowds out the transcript when it stands at the bottom.
+ *
+ *  Every task is listed. The column owns the screen's full height and scrolls
+ *  its own view over the tail when the board outgrows it — the same windowing
+ *  the transcript uses — so a twelve-task plan never hides its live rows
+ *  behind a `… N more`. */
+export function TaskColumn({
+  tasks,
+  height,
+  width,
+}: {
+  tasks: readonly TeamTaskRow[]
+  /** The rows the column may paint: the screen's own height. */
+  height: number
+  /** The column's own width, from `taskColumnWidth(columns)`. */
+  width: number
+}): React.JSX.Element {
+  // A blank row above the header separates the board from the screen's top
+  // edge; it costs the list one row, so the window budget accounts for it.
+  // The header costs one row; the rest is the task list's window. A wrapped
+  // subject costs as many rows as it needs, so the window counts rows rather
+  // than tasks: the tail is what stays on screen, and the dropped head is
+  // stated above it.
+  const budget = Math.max(0, height - 2)
+  // Four columns of lead, then the row's text — `subject` and the owner tag,
+// one string — wrapped hard at the column's edge. The tag is the row's last
+// segment like any other word: it wraps with the text and stays dim.
+  const content = Math.max(4, width - 4)
+  const rows = tasks.map(task => {
+    const tag = `(${task.ownerName ?? 'unowned'})`
+    const text = `${task.subject} ${tag}`
+    const lines = wrapToWidth(text, content)
+    // The tag's first character's index into the flattened text, so the
+    // rendered lines can dim exactly that run across a wrap.
+    const tagStart = text.length - tag.length
+    return { lines, tag, tagStart }
+  })
+  // One blank row between tasks: in a full-height column the board no longer
+  // competes with the transcript for rows, and the gap is what keeps a long
+  // plan scannable. It is not drawn after the last task (the column would end
+  // on an empty row) or above the first (the header already separates it).
+  const gap = 1
+  let used = 0
+  let start = rows.length
+  while (start > 0) {
+    const need = rows[start - 1]!.lines.length
+    // The row above this one still carries its own gap when more tasks stay.
+    const gapAfter = start < rows.length ? gap : 0
+    // Stopping before the top row means a `… N earlier` line has to fit too.
+    const marker = start - 1 > 0 ? 1 : 0
+    if (used + need + gapAfter + marker > budget) break
+    used += need + gapAfter
+    start -= 1
+  }
+  const dropped = start
+  return (
+    <Box flexDirection="column" width={width}>
+      <Text> </Text>
+      <Text><Text color="#a5d8ff">Agent Team</Text><Text dimColor> · {tasks.length} tasks</Text></Text>
+      {dropped > 0 ? <Text dimColor>    … {dropped} earlier</Text> : null}
+      {tasks.slice(dropped).map((task, index) => {
+        const mark = task.status === 'completed'
+          ? <Text color="green">✔</Text>
+          : task.status === 'in_progress'
+            ? <Text color="#a5d8ff">◼</Text>
+            : task.blocked
+              ? <Text dimColor>⊘</Text>
+              : <Text dimColor>◻</Text>
+        // Four columns of lead; the continuation lines indent the same four, so
+        // every line of a task starts on the same column. The owner tag is the
+        // text's tail: its characters are dim, split across any wrap.
+        const { lines, tagStart } = rows[dropped + index]!
+        const last = index === tasks.length - dropped - 1
+        let offset = 0
+        return (
+          <Box key={index} flexDirection="column" marginBottom={last ? 0 : gap}>
+            {lines.map((line, lineIndex) => {
+              const start = offset
+              offset += line.length
+              const dimFrom = Math.max(0, tagStart - start)
+              return (
+                <Text key={lineIndex}>
+                  {lineIndex === 0 ? <>{'  '}{mark} </> : '    '}
+                  {dimFrom >= line.length
+                    ? line
+                    : <>{line.slice(0, dimFrom)}<Text dimColor>{line.slice(dimFrom)}</Text></>}
+                </Text>
+              )
+            })}
+          </Box>
+        )
+      })}
     </Box>
   )
 }
@@ -502,7 +589,7 @@ export function WorkflowPanel({
             // row past one physical line.
             const label = truncateToWidth(member.label, Math.max(4, Math.floor(width * 0.4)))
             const elapsed = member.startedAt !== undefined
-              ? `${formatElapsed(Date.now() - member.startedAt)} · ↓ ${formatTokenCount(member.inputTokens ?? 0)} tokens`
+              ? `${formatElapsed(Date.now() - member.startedAt)} · ↓ ${formatTokenCount(member.outputTokens ?? 0)} tokens`
               : ''
             // The glyph column and the nesting indent cost eight cells over
             // the team row's budget.

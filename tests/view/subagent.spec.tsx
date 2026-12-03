@@ -14,7 +14,7 @@ describe('subagent panel', () => {
         label: '调研包结构',
         activity: 'grep(pattern)',
         startedAt: Date.now() - 86_000,
-        inputTokens: 11_100,
+        outputTokens: 11_100,
         fading: false,
       }],
       ...extra,
@@ -43,7 +43,7 @@ describe('subagent panel', () => {
       <TuiApp
         state={state([])}
         handlers={noopHandlers()}
-        view={panelView({ subagents: [{ childId: 'child-1', label: '调研包结构', activity: longActivity, startedAt: Date.now() - 86_000, inputTokens: 11_100, fading: false }] })}
+        view={panelView({ subagents: [{ childId: 'child-1', label: '调研包结构', activity: longActivity, startedAt: Date.now() - 86_000, outputTokens: 11_100, fading: false }] })}
       />,
     )
     const frame = lastFrame() ?? ''
@@ -55,7 +55,7 @@ describe('subagent panel', () => {
     expect(row).toContain('↓ 11.1k tokens')
   })
 
-  it('renders the team panel with roster and task board', () => {
+  it('puts the roster in the footer and the task board in the leading column', () => {
     const { lastFrame } = renderApp(
       <TuiApp
         state={state([])}
@@ -75,15 +75,53 @@ describe('subagent panel', () => {
       />,
     )
     const frame = lastFrame() ?? ''
-    expect(frame).toContain('Teammates · 2')
-    // Members render by name (the description is dropped); unselected rows use ◯.
+    // Both sections name the team: the column leads with the task count, the
+    // footer roster with the member count.
+    expect(frame).toContain('Agent Team · 2 tasks')
     expect(frame).toContain('researcher')
     expect(frame).toContain('◯')
     expect(frame).not.toContain('调研包结构')
-    expect(frame).toContain('Tasks · 2')
+    expect(frame).toContain('Agent Team · 3 members')
+    // The subject owns its row; the mark carries the status and the roster
+    // below names the owners.
     expect(frame).toContain('investigate')
-    expect(frame).toContain('researcher · in_progress')
-    expect(frame).toContain('unowned · pending')
+    expect(frame).toContain('write report')
+    // The board stands in a full-height leading column, fenced by a rule that
+    // reaches the screen's last row; the transcript sits to its right.
+    const rows = frame.split('\n')
+    const boardRow = rows.findIndex(row => row.includes('Agent Team · 2 tasks'))
+    const rosterRow = rows.findIndex(row => row.includes('Agent Team · 3 members'))
+    expect(boardRow).toBeLessThan(rosterRow)
+    expect(rows[boardRow]?.indexOf('Agent Team')).toBeLessThan(rows[boardRow]?.indexOf('│') ?? -1)
+    // The roster sits right of the column's rule, on the same rows the rule
+    // spans — the fence runs the whole height.
+    for (const row of rows.slice(boardRow)) {
+      if (row.trim() === '') continue
+      expect(row).toContain('│')
+    }
+  })
+
+  it('drops the task column on a narrow terminal so the transcript keeps its width', () => {
+    // ink-testing-library's stdout is 100 columns; the fallback path is the
+    // viewport override, so assert the rule through a narrower viewport.
+    const { lastFrame } = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={noopHandlers()}
+        viewportColumns={90}
+        view={{
+          team: {
+            members: [{ name: 'lead', description: 'lead', phase: 'active' }],
+            tasks: [{ subject: 'investigate', status: 'in_progress', blocked: false }],
+          },
+        }}
+      />,
+    )
+    const frame = lastFrame() ?? ''
+    // The narrow screen keeps the roster in the footer but drops the column,
+    // so only the member count survives.
+    expect(frame).toContain('Agent Team · 2 members')
+    expect(frame).not.toContain('tasks')
   })
 
   it('shows completed rows while tasks remain open, then hides the all-done board after a linger', async () => {
@@ -106,7 +144,7 @@ describe('subagent panel', () => {
       />,
     )
     const mixedFrame = mixed.lastFrame() ?? ''
-    expect(mixedFrame).toContain('Tasks · 2')
+    expect(mixedFrame).toContain('Agent Team · 2 tasks')
     expect(mixedFrame).toContain('done thing')
     expect(mixedFrame).toContain('open thing')
   })
@@ -120,14 +158,13 @@ describe('subagent panel', () => {
       <TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />,
     )
     await settled(10)
-    expect(app.lastFrame() ?? '').toContain('Tasks · 1')
+    expect(app.lastFrame() ?? '').toContain('Agent Team · 1 tasks')
     expect(app.lastFrame() ?? '').toContain('done thing')
     await settled(200)
     let frame = app.lastFrame() ?? ''
     // The finished board ends the team: the roster goes with it, so no dead
     // cast list follows the reader down the rest of the transcript.
-    expect(frame).not.toContain('Teammates ·')
-    expect(frame).not.toContain('Tasks ·')
+    expect(frame).not.toContain('Agent Team ·')
     expect(frame).not.toContain('done thing')
     expect(frame).not.toContain('lead')
     // Enter the child transcript and Esc back: TeamPanel unmounts while the
@@ -146,8 +183,7 @@ describe('subagent panel', () => {
     app.rerender(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />)
     await settled()
     frame = app.lastFrame() ?? ''
-    expect(frame).not.toContain('Teammates ·')
-    expect(frame).not.toContain('Tasks ·')
+    expect(frame).not.toContain('Agent Team ·')
   })
 
   it('keeps the panel while a teammate is still resident even if every task is done', async () => {
@@ -156,16 +192,16 @@ describe('subagent panel', () => {
     const team: TeamPanelInfo = {
       members: [
         { name: 'lead', description: 'lead', phase: 'active' },
-        { name: 'reviewer', description: '审 diff', phase: 'active', startedAt: Date.now() - 5_000, inputTokens: 120 },
+        { name: 'reviewer', description: '审 diff', phase: 'active', startedAt: Date.now() - 5_000, outputTokens: 120 },
       ],
       tasks: [{ subject: 'done thing', status: 'completed', ownerName: 'lead', blocked: false }],
     }
     const app = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />)
     await settled(200)
     const frame = app.lastFrame() ?? ''
-    expect(frame).toContain('Teammates · 2')
+    expect(frame).toContain('Agent Team · 3 members')
     expect(frame).toContain('reviewer')
-    expect(frame).toContain('Tasks · 1')
+    expect(frame).toContain('Agent Team · 1 tasks')
   })
 
   it('keeps a roster with no task board up, and never hides it', async () => {
@@ -178,12 +214,12 @@ describe('subagent panel', () => {
     const app = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={{ team }} />)
     await settled(200)
     const frame = app.lastFrame() ?? ''
-    expect(frame).toContain('Teammates · 1')
+    expect(frame).toContain('Agent Team · 2 members')
   })
 
   it('hides the team panel when there is no team', () => {
     const { lastFrame } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} />)
-    expect(lastFrame()).not.toContain('Teammates ·')
+    expect(lastFrame()).not.toContain('Agent Team')
   })
 
   it('shows a task-only team as just the board, no empty roster section', () => {
@@ -195,10 +231,12 @@ describe('subagent panel', () => {
     }
     const { lastFrame } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={{ team }} />)
     const frame = lastFrame() ?? ''
-    expect(frame).toContain('Tasks · 1')
-    expect(frame).toContain('实现 math_utils.py')
-    // The empty Teammates header and its lone lead row are dropped.
-    expect(frame).not.toContain('Teammates ·')
+    expect(frame).toContain('Agent Team · 1 tasks')
+    // The subject may wrap in the narrow column; the words are all there.
+    expect(frame).toContain('实现 math_utils.')
+    expect(frame).toContain('py')
+    // The empty roster header and its lone lead row are dropped.
+    expect(frame).not.toContain('members')
     expect(frame).not.toContain('lead')
   })
 
@@ -221,9 +259,13 @@ describe('subagent panel', () => {
       />,
     )
     const frame = lastFrame() ?? ''
-    // The hint only renders while the team panel holds focus — on the
-    // status bar's permission row, exactly like the workflow panel's.
-    expect(frame).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle) · (↑↓ 选择 · Enter 打开 · Esc 返回)')
+    // The footer carries no key hints: the roster itself is the affordance,
+    // and the permission row stays a statement of the current mode. The
+    // selected member still marks itself with the ❯ cursor.
+    expect(frame).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle)')
+    expect(frame).not.toContain('选择 · Enter 打开')
+    expect(frame).not.toContain('Esc 返回')
+    expect(frame).toContain('❯')
     expect(frame).toContain('researcher')
     expect(frame).toContain('writer')
   })
@@ -278,6 +320,96 @@ describe('subagent panel', () => {
     expect(lastFrame() ?? '').not.toContain('█')
   })
 
+  it('appends the owner tag to the task text as its last word', () => {
+    // The owner is not a separate field: it is a parenthesized tag at the end
+    // of the row's text, wrapped with it exactly like any other word.
+    const tasks = [
+      { subject: 'fix the parser', status: 'in_progress', ownerName: 'implementer', blocked: false },
+      { subject: 'write tests', status: 'completed', ownerName: 'tester', blocked: false },
+    ]
+    const { lastFrame } = renderApp(
+      <TuiApp state={state([])} handlers={noopHandlers()} view={{ team: { members: [], tasks } }} />,
+    )
+    const frame = lastFrame() ?? ''
+    expect(frame).toContain('Agent Team · 2 tasks')
+    expect(frame).not.toContain('done')
+    // The tag continues on the next wrapped line, hard-cut like the text
+    // around it — the parens survive the break.
+    const joined = frame.split('\n').map(row => row.split('│')[0]!.trim()).join(' ').replace(/\s+/g, ' ')
+    expect(joined).toMatch(/\(impl/)
+    expect(joined).toContain('ementer)')
+    expect(joined).toContain('write tests (tester)')
+  })
+
+  it('wraps a long owner name like any other word, never dropping it', () => {
+    const tasks = [{
+      subject: 'a long task title that wraps', status: 'in_progress', ownerName: 'a-very-long-owner-name', blocked: false,
+    }]
+    const { lastFrame } = renderApp(
+      <TuiApp state={state([])} handlers={noopHandlers()} view={{ team: { members: [], tasks } }} />,
+    )
+    const frame = lastFrame() ?? ''
+    const joined = frame.split('\n').map(row => row.split('│')[0]!.trim()).join('')
+    expect(joined.replace(/\s+/g, '')).toContain('a-very-long-owner-name')
+    expect(frame).toContain('a long task title')
+  })
+
+  it('marks an unowned task in the owner slot', () => {
+    const tasks = [{ subject: 'review', status: 'pending', blocked: false }]
+    const { lastFrame } = renderApp(
+      <TuiApp state={state([])} handlers={noopHandlers()} view={{ team: { members: [], tasks } }} />,
+    )
+    expect(lastFrame()).toContain('(unowned)')
+  })
+
+  it('lists every task the column can hold, with one blank row between them', () => {
+    // The board lists tasks straight through with a one-row gap, so what fits
+    // is a function of the screen's height, not a fixed cap. Seven tasks fit
+    // the test viewport; nothing is hidden behind a fixed five-task limit.
+    const tasks = Array.from({ length: 7 }, (_, i) => ({
+      subject: `task ${i + 1}`, status: 'pending', blocked: false,
+    }))
+    const { lastFrame } = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={noopHandlers()}
+        view={{ team: { members: [], tasks } }}
+      />,
+    )
+    const frame = lastFrame() ?? ''
+    expect(frame).toContain('Agent Team · 7 tasks')
+    for (let i = 1; i <= 7; i += 1) expect(frame).toContain(`task ${i}`)
+    expect(frame).not.toContain('more')
+    expect(frame).not.toContain('earlier')
+    // The gap: task 2 starts two rows after task 1, not on the next row.
+    const rows = frame.split('\n')
+    const first = rows.findIndex(row => row.includes('task 1 '))
+    const second = rows.findIndex(row => row.includes('task 2'))
+    expect(second - first).toBe(2)
+  })
+
+  it('windows the task list over its tail when the board outgrows the screen', () => {
+    // A terminal shorter than the board: the live (latest) tasks win the
+    // rows, and the dropped head is counted — the transcript's windowing
+    // rule, applied to the column.
+    const tasks = Array.from({ length: 30 }, (_, i) => ({
+      subject: `task ${i + 1}`, status: 'pending', blocked: false,
+    }))
+    const { lastFrame } = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={noopHandlers()}
+        viewportRows={14}
+        view={{ team: { members: [], tasks } }}
+      />,
+    )
+    const frame = lastFrame() ?? ''
+    expect(frame).toContain('Agent Team · 30 tasks')
+    expect(frame).toContain('task 30')
+    expect(frame).not.toContain('task 1 ')
+    expect(frame).toMatch(/… \d+ earlier/)
+  })
+
   it('renders a member enriched with live runtime (activity, elapsed, tokens)', () => {
     const { lastFrame } = renderApp(
       <TuiApp
@@ -291,7 +423,7 @@ describe('subagent panel', () => {
               phase: 'active',
               activity: 'grep(pattern)',
               startedAt: Date.now() - 90_000,
-              inputTokens: 12_300,
+              outputTokens: 12_300,
             }],
             tasks: [],
           },
@@ -299,7 +431,7 @@ describe('subagent panel', () => {
       />,
     )
     const frame = lastFrame() ?? ''
-    expect(frame).toContain('Teammates · 1')
+    expect(frame).toContain('Agent Team · 2 members')
     expect(frame).toContain('researcher')
     expect(frame).toContain('grep(pattern)')
     expect(frame).toContain('1m 30s')
@@ -508,7 +640,7 @@ describe('subagent panel', () => {
     // The roster row, the team panel, and the child's own turn heartbeat all
     // stay visible while its transcript is open.
     expect(frame).toContain('grep(pattern)')
-    expect(frame).toContain('Teammates · 1')
+    expect(frame).toContain('Agent Team · 2 members')
     expect(frame).toContain('Working…')
     // The read-only child keeps its identity note at the bottom box.
     expect(frame).toContain('subagent: 调研包结构')

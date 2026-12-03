@@ -49,12 +49,12 @@ import {
   QuestionPanel,
   WelcomeBlock,
 } from './chrome.tsx'
-import { JobDetail, JobsList, SubagentPanel, TeamPanel, WorkflowPanel } from './panels.tsx'
+import { JobDetail, JobsList, SubagentPanel, TASK_COLUMN_MIN_TERMINAL, TaskColumn, taskColumnWidth, TeamPanel, WorkflowPanel } from './panels.tsx'
 import { EpisodeRow, episodeRowHeight, FrameRow, frameKey, isFoldableCall, isLiveThinking, isReasoningOnly, isRunningCall, PlanDocument, planMarkdownOf } from './transcript.tsx'
 import type { EpisodePart } from './transcript.tsx'
 import { trimNewline, wrapToWidth } from './text-helpers.ts'
 import { InputBar, PickerPopup, READ_ONLY_CHILD_NOTE } from './input-bar.tsx'
-import { useTerminalSize } from './use-terminal.ts'
+import { TerminalWidthContext, useTerminalSize } from './use-terminal.ts'
 
 // The renderer's public type surface and text helpers, re-exported from here so
 // the driver and the tests keep a single import path (./renderer) unchanged.
@@ -339,6 +339,7 @@ export function TuiApp({
   handlers,
   view,
   viewportRows,
+  viewportColumns,
   completedLingerMs,
 }: {
   state: FrameState
@@ -346,6 +347,9 @@ export function TuiApp({
   view?: RenderView
   /** Viewport height override for tests (ink-testing-library has no rows). */
   viewportRows?: number
+  /** Viewport width override for tests (ink-testing-library's stdout is fixed
+   *  at 100 columns); production reads the terminal. */
+  viewportColumns?: number
   /** All-completed task-board linger override for tests; production keeps the constant. */
   completedLingerMs?: number
 }): React.JSX.Element {
@@ -587,9 +591,20 @@ export function TuiApp({
   // summary (status.jobs), and Enter on the rung opens the Background list
   // (view.jobsList) whose rows open the full-screen detail. The renderer
   // draws exactly what the driver hands it.
-  const { columns, rows: termRows } = useTerminalSize()
-  const rows = viewportRows ?? termRows
+  const size = useTerminalSize()
+  const columns = viewportColumns ?? size.columns
+  const rows = viewportRows ?? size.rows
   const frames = state.frames
+  // The task board's right-hand column. It shows while the team has a board to
+  // read and the terminal is wide enough to keep a usable transcript beside it;
+  // a vanished team (or a settled one, the hide above) drops the column, which
+  // hands the width back to the transcript.
+  const taskColumn = teamVisible && columns >= TASK_COLUMN_MIN_TERMINAL && (view?.team?.tasks.length ?? 0) > 0
+    ? view?.team?.tasks
+    : undefined
+  // The column's own width at this terminal size: a quarter of the screen,
+  // clamped. Everything else in the row is measured against the remainder.
+  const boardWidth = taskColumn === undefined ? 0 : taskColumnWidth(columns)
   // The arrow-browsed history: the session's submitted lines — user messages
   // and executed slash commands, rebuilt exactly as the CommandRow echoes
   // them (`/name` plus the verbatim args, absent when recordInput is off) —
@@ -980,31 +995,61 @@ export function TuiApp({
   )
 
   return (
-    <Box flexDirection="column" height={rows}>
-      {/* The scroll window: fixed height, overflow clipped; the content
-          column slides through it via the measured marginTop. Before the
-          first measurement the welcome splash centers through its static
-          minHeight (margin 0), while a frames transcript parks above the
-          window — it appears bottom-anchored directly instead of flashing
-          top-aligned and jumping down when the measure pass lands. */}
-      <Box ref={windowRef} flexGrow={1} flexShrink={1} minHeight={3} overflow="hidden" flexDirection="column">
-        <Box
-          ref={contentRef}
-          flexDirection="column"
-          flexShrink={0}
-          marginTop={scroll.windowRows === 0 || scroll.contentRows === 0
-            ? (showWelcome ? 0 : PRE_MEASURE_MARGIN)
-            : transcriptMarginTop(scroll)}
-        >
-          {transcript}
-        </Box>
-        {/* The scroll-away pill floats over the window (absolutely positioned,
-            painted after the content): the active transcript sits off the
-            live bottom, and Enter (empty buffer) or End jumps back. */}
-        {scroll.offset > 0 ? <BackToBottomPill /> : null}
-      </Box>
-      {/* The fixed chrome band below the transcript. */}
-      <Box flexDirection="column" flexShrink={0}>
+    <Box flexDirection="row" height={rows}>
+      {/* The task board's column leads the screen, full height: its rule
+          reaches the last row, so the board reads as a standing sidebar rather
+          than a box floating beside the transcript. Everything to its right —
+          the transcript, the pinned plan and goal, the input bar, the status
+          footer — shares the remaining width. Below TASK_COLUMN_MIN_TERMINAL
+          columns the column is dropped and the rest takes the full width: at
+          that size the text needs the room more than the board does. */}
+      {taskColumn !== undefined
+        ? (
+          <Box
+            flexDirection="column"
+            flexShrink={0}
+            width={boardWidth + 3}
+            borderStyle="single"
+            borderTop={false}
+            borderLeft={false}
+            borderBottom={false}
+            borderColor="gray"
+            paddingLeft={1}
+            paddingRight={1}
+          >
+            <TaskColumn tasks={taskColumn} height={rows - 2} width={boardWidth} />
+          </Box>
+        )
+        : null}
+      {/* Every row inside this column measures against the column it occupies,
+          not the screen: the user echo's full-width background, the rules, the
+          input box, and the wrapping all read the scoped width. paddingLeft is
+          the gap between the fence and the transcript — the board's own right
+          padding only separates the board from the fence, not the text from
+          the other side. */}
+      <TerminalWidthContext.Provider value={taskColumn === undefined ? undefined : columns - boardWidth - 4}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} height={rows} {...(taskColumn === undefined ? {} : { paddingLeft: 1 })}>
+          {/* The scroll window: fixed height, overflow clipped; the content
+              column slides through it via the measured marginTop. */}
+          <Box ref={windowRef} flexGrow={1} flexShrink={1} minHeight={3} overflow="hidden" flexDirection="column">
+            <Box
+              ref={contentRef}
+              flexDirection="column"
+              flexShrink={0}
+              marginTop={scroll.windowRows === 0 || scroll.contentRows === 0
+                ? (showWelcome ? 0 : PRE_MEASURE_MARGIN)
+                : transcriptMarginTop(scroll)}
+            >
+              {transcript}
+            </Box>
+            {/* The scroll-away pill floats over the window (absolutely
+                positioned, painted after the content): the active transcript
+                sits off the live bottom, and Enter (empty buffer) or End
+                jumps back. */}
+            {scroll.offset > 0 ? <BackToBottomPill /> : null}
+          </Box>
+          {/* The fixed chrome band below the transcript. */}
+          <Box flexDirection="column" flexShrink={0}>
         {/* Messages submitted while a step is in flight echo immediately
             (dimmed, no committed background) so the submission is never
             silently swallowed; each is dropped once its durable user/message
@@ -1078,11 +1123,6 @@ export function TuiApp({
           commands={view?.commands ?? []}
           {...(view?.picker === undefined ? {} : { picker: view.picker })}
           {...(view?.status === undefined ? {} : { status: view.status })}
-          {...(openJob !== undefined
-            ? {}
-            : view?.workflowSelected !== undefined || view?.teamSelected !== undefined
-              ? { statusHint: '↑↓ 选择 · Enter 打开 · Esc 返回' }
-              : {})}
         />
         {approvalOverlay !== undefined ? (
           /* The question owns the screen bottom: the bar above rendered
@@ -1165,7 +1205,9 @@ export function TuiApp({
               : null}
           </>
         )}
-      </Box>
+          </Box>
+        </Box>
+      </TerminalWidthContext.Provider>
     </Box>
   )
 }

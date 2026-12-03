@@ -96,7 +96,7 @@ describe('workflow panel', () => {
           members: [member(1, 'worker', 'c-1', 'running', {
             activity: 'grep(pattern)',
             startedAt: Date.now() - 86_000,
-            inputTokens: 11_100,
+            outputTokens: 11_100,
           })],
         }],
       }])}
@@ -215,18 +215,17 @@ describe('workflow panel', () => {
     expect(frame).toContain('workspace-write')
   })
 
-  it('trails the workflow key hints after the permission row, in the child view too', () => {
+  it('keeps the footer free of key hints in the main and child views', () => {
     const status: StatusInfo = { model: 'test-model', cwd: '/workspace/repo', mode: 'workspace-write' }
     const run: WorkflowRunRow = { id: 'wf-1', name: 'r', status: 'running', phases: [{ key: 'missing', members: [member(1, 'm', 'c-1', 'running')] }] }
-    // Main view under workflow navigation: the hint rides the permission row.
+    // The permission row states the mode and nothing more: the panels are
+    // navigated by the arrows their cursor already advertises, so the footer
+    // carries no key legend in any view.
     const main = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={runView([run], { workflowSelected: 1, status })} />)
     const frame = main.lastFrame() ?? ''
-    expect(frame).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle) · (↑↓ 选择 · Enter 打开 · Esc 返回)')
-    // The run header stays clean — the hints no longer live up there.
+    expect(frame).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle)')
+    expect(frame).not.toContain('Esc 返回')
     expect(frame).toContain('Workflow (r) · 1 成员')
-    const headerRow = frame.split('\n').find(row => row.includes('Workflow (r)')) ?? ''
-    expect(headerRow).not.toContain('选择')
-    // The read-only member view keeps the same footer hint.
     const child = renderApp(<TuiApp
       state={state([])}
       handlers={noopHandlers()}
@@ -236,8 +235,7 @@ describe('workflow panel', () => {
         status,
       })}
     />)
-    expect(child.lastFrame() ?? '').toContain('⏵⏵ workspace-write mode on (shift+tab to cycle) · (↑↓ 选择 · Enter 打开 · Esc 返回)')
-    // Without workflow navigation the footer carries no hint.
+    expect(child.lastFrame() ?? '').not.toContain('Esc 返回')
     const idle = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={runView([run], { status })} />)
     expect(idle.lastFrame() ?? '').not.toContain('Esc 返回')
   })
@@ -371,7 +369,7 @@ describe('workflow panel', () => {
       childId: 'child-1',
       label: '普通子代理',
       startedAt: Date.now() - 86_000,
-      inputTokens: 11_100,
+      outputTokens: 11_100,
       fading: false,
     }]
     const view: RenderView = {

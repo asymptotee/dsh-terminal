@@ -222,8 +222,9 @@ export interface SubagentRow {
   activity?: string
   /** When the child's run began; the panel shows the elapsed time against the current clock. */
   startedAt: number
-  /** Accumulated input and cache-read tokens reported by the child. */
-  inputTokens: number
+  /** The child's generated output in its current turn — the same figure the
+   *  working heartbeat shows for the main agent, so the two read alike. */
+  outputTokens: number
   /** True while the post-settlement fade countdown runs. */
   fading: boolean
 }
@@ -263,8 +264,9 @@ export interface TeamMemberRow {
   activity?: string
   /** When the member's run began; absent when it is not a live child. */
   startedAt?: number
-  /** The member's reported input tokens; absent when it is not a live child. */
-  inputTokens?: number
+  /** The member's generated output in its current turn; absent when it is not
+   *  a live child. */
+  outputTokens?: number
 }
 
 /** One shared task row for the team panel task board. */
@@ -301,8 +303,9 @@ export interface WorkflowMemberRow {
   activity?: string
   /** When the member's child run began; absent while it is not a live child. */
   startedAt?: number
-  /** The member's reported input tokens; absent while it is not a live child. */
-  inputTokens?: number
+  /** The member's generated output in its current turn; absent while it is
+   *  not a live child. */
+  outputTokens?: number
 }
 
 /** Members sharing one phase identity; an absent `phase` is the unphased group. */

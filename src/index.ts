@@ -223,8 +223,6 @@ interface ChildEntry {
   continuable: boolean
   /** When the child's first observed event landed. */
   startedAt: number
-  /** Accumulated input and cache-read tokens reported by the child. */
-  inputTokens: number
   /** The child's folded frames — the same pure fold as the main stream. */
   state: FrameState
   /** True once the child's agent left the registry (its run settled). */
@@ -613,7 +611,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
           label: entry.label,
           ...activity === undefined ? {} : { activity },
           startedAt: entry.startedAt,
-          inputTokens: entry.inputTokens,
+          outputTokens: entry.state.turnTokens,
           fading: entry.fading,
         }
       })
@@ -733,7 +731,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
           description: member.description,
           phase: member.phase,
           ...activity === undefined ? {} : { activity },
-          ...entry === undefined ? {} : { startedAt: entry.startedAt, inputTokens: entry.inputTokens },
+          ...entry === undefined ? {} : { startedAt: entry.startedAt, outputTokens: entry.state.turnTokens },
         }
       }),
       tasks: teamBase.tasks,
@@ -1048,7 +1046,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
           childId: member.childId,
           status: memberStatus,
           ...activity === undefined ? {} : { activity },
-          ...entry === undefined ? {} : { startedAt: entry.startedAt, inputTokens: entry.inputTokens },
+          ...entry === undefined ? {} : { startedAt: entry.startedAt, outputTokens: entry.state.turnTokens },
         })
         memberCount += 1
       }
@@ -1261,15 +1259,11 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
         // the child read-only rather than offering a prompt it cannot take.
         continuable: childModes.get(childId) === 'continuable',
         startedAt: event.time,
-        inputTokens: 0,
         state: createFrameState(),
         fading: false,
         fadeAt: undefined,
       }
       children.set(childId, entry)
-    }
-    if (event.type === 'assistant/message' && event.data.usage !== undefined) {
-      entry.inputTokens += event.data.usage.inputTokens + (event.data.usage.cacheReadTokens ?? 0)
     }
     entry.state = foldEvent(entry.state, event, deps).state
     // Streaming rides the assistant-stream bus, not durable child events, so
@@ -1953,8 +1947,12 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
         }
         const count = teamBase?.members.length ?? 0
         if (count === 0) return
-        // Rows are [main, ...members]: the selection spans 0..count.
-        teamSelected = Math.min(count, Math.max(0, teamSelected + delta))
+        // Rows are [main, ...members]: the selection spans 0..count. ↓ on the
+        // last member wraps back to the lead row — the roster is a ring, so
+        // walking past the end lands on the way home instead of stopping
+        // dead. ↑ on the main row still leaves the panel (the entry gesture).
+        const next = teamSelected + delta
+        teamSelected = next > count ? 0 : Math.max(0, next)
         scheduleRender(true)
         return
       }
