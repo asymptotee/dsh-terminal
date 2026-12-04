@@ -263,6 +263,21 @@ export const SEARCH_TOOL_NAMES: ReadonlySet<string> = new Set(['grep', 'glob'])
 /** The file readers, counted as files read. */
 export const READ_TOOL_NAMES: ReadonlySet<string> = new Set(['read', 'read_image'])
 
+/** The session-state tools: the todo list and the goal. Their effect is
+ *  already on screen in the Todo and Goal panels, so a per-call card repeats
+ *  what the reader can see standing above the input bar. */
+export const STATE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'todo_write',
+  'get_goal',
+  'create_goal',
+  'update_goal',
+])
+
+/** The background-job tools: listing, reading, and stopping. One kind — they
+ *  all act on the same jobs registry, and the output is the card's payload
+ *  rather than the act, which the expanded episode still shows in full. */
+export const JOB_TOOL_NAMES: ReadonlySet<string> = new Set(['job_list', 'job_output', 'job_kill'])
+
 /**
  * The tools an episode absorbs. Everything else keeps its own card:
  *
@@ -272,15 +287,14 @@ export const READ_TOOL_NAMES: ReadonlySet<string> = new Set(['read', 'read_image
  * - `exit_plan_mode` — its call carries the plan document the review panel
  *   anchors to, and once approved it becomes the `● User approved DSH's plan`
  *   verdict. Folding it would hide the plan.
- * - `todo_write`, `subagent`, `workflow`, the team tools, `web_*`, `skill`,
- *   `job_*`, `schedule_*`, the terminal-control tools — each is a distinct
- *   act whose own card says more than a count would, and some (a subagent
- *   hand-off, a spawned teammate) are the only visible trace of work running
+ * - `workflow`, `web_*`, `skill`, `schedule_*`, the terminal-control tools —
+ *   each is a distinct act whose own card says more than a count would, and
+ *   some (a workflow run) are the only visible trace of work running
  *   elsewhere.
  *
- * The five absorbed kinds are the ones a task spends its time in: thinking,
- * running commands, searching, reading files. They repeat, so they are the
- * ones worth counting.
+ * The absorbed kinds are the ones a task spends its time in: thinking,
+ * running commands, searching, reading files, driving the session's own state
+ * and its background jobs. They repeat, so they are the ones worth counting.
  */
 /** Every tool that acts on the agent system: delegating, listing, messaging,
  *  interrupting, and the shared task board. The run sentence counts them as
@@ -305,6 +319,8 @@ export const FOLDABLE_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...SEARCH_TOOL_NAMES,
   ...READ_TOOL_NAMES,
   ...AGENT_OPERATION_TOOL_NAMES,
+  ...STATE_TOOL_NAMES,
+  ...JOB_TOOL_NAMES,
 ])
 
 /**
@@ -331,6 +347,11 @@ const RUN_GROUPS: readonly {
   readonly noun: string
   readonly past: string
   readonly present: string
+  /** Count the occurrences (`updated state 2 times`) instead of the objects
+   *  (`ran 2 shell commands`). The state and job tools act on a single
+   *  standing thing — one todo list, one goal, one jobs registry — so their
+   *  number is how often it was touched, not how many of it exist. */
+  readonly counted?: true
   readonly matches: (name: string) => boolean
 }[] = [
   { noun: 'pattern', past: 'searched for', present: 'searching for', matches: name => SEARCH_TOOL_NAMES.has(name) },
@@ -339,6 +360,10 @@ const RUN_GROUPS: readonly {
   // The agent calls read like the shell ones but name their subject: `ran 5
   // agent operations`.
   { noun: 'agent operation', past: 'ran', present: 'running', matches: name => AGENT_OPERATION_TOOL_NAMES.has(name) },
+  // Session state: the todo list and the goal. The panels already show the
+  // result, so the count is all the row needs to say.
+  { noun: 'state', past: 'updated', present: 'updating', counted: true, matches: name => STATE_TOOL_NAMES.has(name) },
+  { noun: 'background jobs', past: 'checked', present: 'checking', counted: true, matches: name => JOB_TOOL_NAMES.has(name) },
 ]
 
 /** The bare count clause over a run, one clause per kind present, joined by
@@ -351,8 +376,12 @@ export function runClause(
   return RUN_GROUPS.flatMap(group => {
     const count = calls.filter(call => group.matches(call.name)).length
     if (count === 0) return []
+    const verb = working ? group.present : group.past
+    if (group.counted === true) {
+      return [`${verb} ${group.noun} ${count} ${count === 1 ? 'time' : 'times'}`]
+    }
     const noun = count === 1 ? group.noun : `${group.noun}s`
-    return [`${working ? group.present : group.past} ${count} ${noun}`]
+    return [`${verb} ${count} ${noun}`]
   }).join(', ')
 }
 

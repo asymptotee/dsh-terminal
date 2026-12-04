@@ -117,6 +117,21 @@ describe('episodeLabel', () => {
     expect(runClause(callsOf('subagent', 'subagent'), true)).toBe('running 2 agent operations')
   })
 
+  it('counts session-state and background-job calls as repeated acts, not objects', () => {
+    // The todo list, the goal and the jobs registry are each one standing
+    // thing: the number is how often it was touched, so the clause reads
+    // `... N times` rather than counting objects.
+    expect(runClause(callsOf('todo_write', 'get_goal', 'update_goal')))
+      .toBe('updated state 3 times')
+    expect(runLabel(callsOf('todo_write'))).toBe('Updated state 1 time')
+    expect(runClause(callsOf('get_goal', 'create_goal'), true)).toBe('updating state 2 times')
+    expect(runClause(callsOf('job_list', 'job_output', 'job_kill'))).toBe('checked background jobs 3 times')
+    expect(runClause(callsOf('job_output'))).toBe('checked background jobs 1 time')
+    // Mixed run: each kind keeps its own clause, in the sentence's order.
+    expect(episodeLabel(5, callsOf('bash', 'todo_write', 'job_list'), true))
+      .toBe('Thinking for 5s, running 1 shell command, updating state 1 time, checking background jobs 1 time')
+  })
+
   it('drops the reasoning clause when nothing was thought', () => {
     expect(episodeLabel(0, callsOf('bash', 'bash'))).toBe('Ran 2 shell commands')
   })
@@ -171,19 +186,21 @@ describe('isFoldableCall', () => {
     expect(isFoldableCall({ ...read('c2', '/tmp/a'), name: 'edit' })).toBe(false)
   })
 
-  it('accepts the four working kinds and every agent operation', () => {
+  it('accepts every working kind, agent operation, state write, and job check', () => {
     // Thinking is handled separately; these are the tool calls an episode
-    // counts: commands, searches, reads, the agent controls, and the shared
-    // task board — all of them work spent on agents.
+    // counts: commands, searches, reads, the agent controls, the shared task
+    // board, the session-state tools, and the background-job tools.
     for (const name of [
       'bash', 'pwsh', 'terminal', 'grep', 'glob', 'read', 'read_image',
       'subagent', 'spawn_teammate', 'list_agents', 'send_message', 'interrupt_agent', 'wait_agent',
       'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+      'todo_write', 'get_goal', 'create_goal', 'update_goal',
+      'job_list', 'job_output', 'job_kill',
     ]) {
       expect(isFoldableCall({ ...read('c1', '/tmp/a'), name }), name).toBe(true)
     }
     // Everything else keeps its own card.
-    for (const name of ['todo_write', 'web_search', 'skill', 'job_list']) {
+    for (const name of ['web_search', 'web_fetch', 'skill', 'workflow', 'exit_plan_mode', 'ask_user_question']) {
       expect(isFoldableCall({ ...read('c2', '/tmp/a'), name }), name).toBe(false)
     }
   })
