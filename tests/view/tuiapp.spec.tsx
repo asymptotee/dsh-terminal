@@ -313,7 +313,38 @@ describe('TuiApp rendering', () => {
     expect(frame).not.toContain('| --- |')
   })
 
-  it('leaves a lone pipe line as plain text when no separator row follows', () => {
+  it('keeps inline markdown inside a table cell and still aligns the column', async () => {
+    // Cells used to render as raw strings: a `code` cell showed its backticks
+    // and a **bold** cell its asterisks. The markers now style the run and are
+    // measured away, so the border columns stay even.
+    const text = [
+      '| 命令 | 说明 |',
+      '| --- | --- |',
+      '| `python3 -m unittest discover -s tests -t .` | 跑测试 |',
+      '| **pnpm test** | 快速 |',
+    ].join('\n')
+    const frames: Frame[] = [{ kind: 'assistant', seq: 1, turn: 1, step: 1, text, streaming: false }]
+    const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
+    await settled(60)
+    const plain = app.lastFrame() ?? ''
+    // Markers gone, text intact, columns aligned.
+    expect(plain).not.toContain('`')
+    expect(plain).not.toContain('**')
+    expect(plain).toContain('│ python3 -m unittest discover -s tests -t . │ 跑测试 │')
+    expect(plain).toContain('│ pnpm test')
+    // The code run and the bold run carry their styles.
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const raw = renderRaw(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
+      expect(raw).toMatch(/\u001b\[38;2;165;216;255mpython3 -m unittest/)
+      expect(raw).toMatch(/\u001b\[1mpnpm test\u001b\[22m/)
+    } finally {
+      chalk.level = previous
+    }
+  })
+
+it('leaves a lone pipe line as plain text when no separator row follows', () => {
     const frames: Frame[] = [{ kind: 'assistant', seq: 1, turn: 1, step: 1, text: 'a | b', streaming: false }]
     const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
     const frame = lastFrame() ?? ''

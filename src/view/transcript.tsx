@@ -1075,12 +1075,25 @@ function tableCells(row: string): string[] {
   return t.split('|').map(cell => cell.trim())
 }
 
+/** One cell's text without its inline markers — what the column widths and
+ *  the padding are measured against. Markers are zero-width decoration: they
+ *  style the run, they do not occupy a column. */
+function cellPlain(cell: string | undefined): string {
+  return inlineSegments(cell ?? '').map(segment => segment.text).join('')
+}
+
 /**
  * Render one markdown table block (header row, separator, body rows) as
- * box-bordered lines. Columns are padded to their widest cell measured by
+ * box-bordered rows. Columns are padded to their widest cell measured by
  * display width, so CJK and emoji align correctly.
+ *
+ * Cells keep their inline markdown: each one comes back as styled runs, and
+ * the padding is measured on the marker-stripped text, so a `` `cmd` `` cell
+ * shows its command in the pale-blue inline-code style and still lines up
+ * with its neighbours.
+ * @returns one node array per table row, borders as plain strings.
  */
-function renderTable(tableLines: readonly string[]): string[] {
+function renderTable(tableLines: readonly string[]): React.ReactNode[][] {
   const header = tableCells(tableLines[0])
   const body = tableLines.slice(2).map(tableCells)
   const columnCount = Math.max(header.length, ...body.map(row => row.length))
@@ -1088,27 +1101,39 @@ function renderTable(tableLines: readonly string[]): string[] {
   for (let col = 0; col < columnCount; col++) {
     let max = 0
     for (const cell of [header[col], ...body.map(row => row[col])]) {
-      if (cell !== undefined) max = Math.max(max, stringWidth(cell))
+      max = Math.max(max, stringWidth(cellPlain(cell)))
     }
     widths.push(max)
   }
-  const pad = (cell: string | undefined, width: number): string => {
-    const text = cell ?? ''
-    return text + ' '.repeat(Math.max(0, width - stringWidth(text)))
+  /** A cell's styled runs, padded to its column width on the plain text. The
+   *  keys are column-scoped so two cells' runs never collide inside the row. */
+  const cellNodes = (cell: string | undefined, width: number, col: number): React.ReactNode[] => {
+    const segments = inlineSegments(cell ?? '')
+    const padCount = Math.max(0, width - stringWidth(cellPlain(cell)))
+    return [
+      ...segments.map((segment, index) => segment.bold
+        ? <Text key={`${col}-b${index}`} bold>{segment.text}</Text>
+        : segment.code
+          ? <Text key={`${col}-c${index}`} color="#a5d8ff">{segment.text}</Text>
+          : <Text key={`${col}-t${index}`}>{segment.text}</Text>),
+      ...padCount === 0 ? [] : [<Text key={`${col}-pad`}>{' '.repeat(padCount)}</Text>],
+    ]
   }
   const rule = (left: string, joint: string, right: string): string =>
     left + widths.map(w => '─'.repeat(w + 2)).join(joint) + right
-  const rowLine = (cells: readonly string[]): string =>
-    '│' + widths.map((w, col) => ` ${pad(cells[col], w)} `).join('│') + '│'
+  const rowNodes = (cells: readonly string[]): React.ReactNode[] => [
+    '│',
+    ...widths.flatMap((w, col) => [' ', ...cellNodes(cells[col], w, col), ' ', '│']),
+  ]
   return [
-    rule('┌', '┬', '┐'),
-    rowLine(header),
-    rule('├', '┼', '┤'),
+    [rule('┌', '┬', '┐')],
+    rowNodes(header),
+    [rule('├', '┼', '┤')],
     // A rule between every body row keeps adjacent rows visually separated.
     ...body.flatMap((row, idx) =>
-      idx < body.length - 1 ? [rowLine(row), rule('├', '┼', '┤')] : [rowLine(row)],
+      idx < body.length - 1 ? [rowNodes(row), [rule('├', '┼', '┤')]] : [rowNodes(row)],
     ),
-    rule('└', '┴', '┘'),
+    [rule('└', '┴', '┘')],
   ]
 }
 
@@ -1133,6 +1158,8 @@ export function assistantContent(lines: readonly string[], marker = '● ', cont
         const isFirst = !markedFirst && r === 0
         elements.push(<Text key={`table-${i}-${r}`}>{isFirst ? marker : continuation}{row}</Text>)
       })
+      // The cells carry their own styled runs; the whole row stays one Text so
+      // the border columns line up with the string rules around it.
       markedFirst = true
       i = end
       continue
