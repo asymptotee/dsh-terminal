@@ -40,7 +40,6 @@ import {
   BackToBottomPill,
   COMPLETED_BOARD_LINGER_MS,
   PILL_BOTTOM_ROWS,
-  GoalPanel,
   HeartbeatLine,
   PendingUserEchoes,
   PlanPanel,
@@ -587,6 +586,10 @@ export function TuiApp({
     return () => clearTimeout(timer)
   }, [goalComplete, completedLingerMs])
   const goalVisible = view?.goal !== undefined && !(goalHidden && goalComplete)
+  // The goal rides the heartbeat row, and a goal on an idle session keeps the
+  // row alive on its own. An overlay owns the screen bottom, so the row (and
+  // the goal with it) yields.
+  const activeGoal = goalVisible && view?.overlay === undefined ? view?.goal : undefined
   // The jobs roster panel is gone: the footer's status bar carries the jobs
   // summary (status.jobs), and Enter on the rung opens the Background list
   // (view.jobsList) whose rows open the full-screen detail. The renderer
@@ -1069,10 +1072,6 @@ export function TuiApp({
         {/* The standing plan leads the pinned chrome; it follows the active
             transcript (main session or opened child). */}
         {activePlan !== undefined ? <PlanPanel todos={activePlan} /> : null}
-        {/* The standing goal strip sits below the plan: it is the
-            session-level objective the plan and panels serve, and unlike the
-            plan it follows the main session, never the opened child. */}
-        {goalVisible && view?.goal !== undefined ? <GoalPanel goal={view.goal} /> : null}
         {/* The step heartbeat hugs the input bar — the eye's progress
             checkpoint while a long plan board stands above: shown throughout
             a step (its tool executions included) while no overlay waits on
@@ -1123,6 +1122,7 @@ export function TuiApp({
           commands={view?.commands ?? []}
           {...(view?.picker === undefined ? {} : { picker: view.picker })}
           {...(view?.status === undefined ? {} : { status: view.status })}
+          {...(activeGoal === undefined ? {} : { goal: activeGoal })}
         />
         {approvalOverlay !== undefined ? (
           /* The question owns the screen bottom: the bar above rendered

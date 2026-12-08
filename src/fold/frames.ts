@@ -82,6 +82,10 @@ export type Frame =
      *  transcript folds it to its dim one-line account and opens the message
      *  body on a click, instead of the notice card's always-visible body. */
     agentMessage?: true
+    /** The goal's own settlement (complete / blocked): a plain ● row with no
+     *  body. Kept out of the dim "message from" treatment — it is the
+     *  session's own event, not a message arriving from elsewhere. */
+    goalNotice?: true
   }
   | {
     /** The user-interruption marker appended at a user-cancelled turn end. */
@@ -268,6 +272,23 @@ function jobVerb(status: string): string {
 }
 
 /**
+ * Rewrite the goal tool's wrap-up account into a sentence. The upstream
+ * account is `<action>: <objective>` (the action being the update the round
+ * reported — `complete` or `blocked`); the terminal shows
+ * `Goal complete: "<objective>"` instead, anchored as a statement about the
+ * goal itself rather than about the tool. Any other shape passes through so a
+ * producer's own wording is never mangled.
+ * @param account - the upstream account.
+ * @returns the rewritten sentence, or undefined when the shape is unknown.
+ */
+function goalSettlement(account: string): string | undefined {
+  const match = account.match(/^(complete|blocked|edit|pause|resume): (.*)$/s)
+  if (match === null) return undefined
+  const [, action, objective] = match
+  return objective === '' ? `Goal ${action}` : `Goal ${action}: ${objective}`
+}
+
+/**
  * Rewrite a tool-jobs settlement account into a natural sentence. The upstream
  * account is a flattened `<kind> <label> [status: <status>[, <detail>]]`; the
  * terminal shows `Background <noun> "<label>" <verb>[ (<detail>)]` instead.
@@ -345,11 +366,17 @@ function noticeFrame(
   // head text.
   const senderId = 'senderSessionId' in source ? (source as { senderSessionId?: string }).senderSessionId : undefined
   const senderLabel = senderId === undefined ? undefined : childLabels.get(senderId) ?? senderId.slice(0, 8)
-  const rawSummary = visibleNoticeForm(source) === 'relay' && senderLabel !== undefined
-    ? `Message from agent "${senderLabel}"`
-    : source.kind === 'team-message'
-      ? `Message from agent "${source.senderName}"`
-      : noticeSummary(source) ?? (headIsText ? head.text : '')
+  // The goal tool's wrap-up account is machine-shaped `<action>: <objective>`;
+  // the terminal reads it as a plain sentence, named for what happened to the
+  // goal rather than for the tool that touched it.
+  const goalSummary = (source.kind as string) === 'tool-goal' ? goalSettlement(noticeSummary(source) ?? '') : undefined
+  const rawSummary = goalSummary !== undefined
+    ? goalSummary
+    : visibleNoticeForm(source) === 'relay' && senderLabel !== undefined
+      ? `Message from agent "${senderLabel}"`
+      : source.kind === 'team-message'
+        ? `Message from agent "${source.senderName}"`
+        : noticeSummary(source) ?? (headIsText ? head.text : '')
   // The tool-jobs settlement account is a machine-shaped `<kind> <label>
   // [status: …]` string; read it into a sentence. The kind is out of the
   // terminal's compile-time union (it does not depend on dsh-tool-jobs), so
@@ -379,9 +406,8 @@ function noticeFrame(
   // redundant in the terminal (the coordinator already holds the child's
   // output), so it is never displayed. Every other notice IS its content, so
   // the body renders.
-  const showBody = settlementSenderId === undefined && renamedBody !== ''
-  // Another agent's message: the transcript folds it to the account and opens
-  // the body on a click.
+  const showBody = settlementSenderId === undefined && renamedBody !== '' && goalSummary === undefined
+  // Another agent's message folds to the dim account with its body on a click.
   const agentMessage = visibleNoticeForm(source) === 'relay'
   return {
     kind: 'notice',
@@ -390,6 +416,9 @@ function noticeFrame(
     ...showBody ? { body: renamedBody } : {},
     ...error === undefined ? {} : { error },
     ...agentMessage ? { agentMessage: true as const } : {},
+    // The goal's own settlement is the session speaking about itself: a plain
+    // ● row, no dim, no body.
+    ...goalSummary === undefined ? {} : { goalNotice: true as const },
   }
 }
 

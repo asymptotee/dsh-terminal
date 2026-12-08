@@ -90,6 +90,16 @@ export function FrameRow({
       )
     }
     case 'notice':
+      // The goal's own settlement: the standard ● row with no body to open.
+      // It stays out of the dim "message from elsewhere" treatment — nothing
+      // arrived, the session's own goal simply changed phase.
+      if (frame.goalNotice === true) {
+        return (
+          <Text>
+            <Text color="#51cf66">●</Text> {frame.summary}
+          </Text>
+        )
+      }
       // Another agent's message: the dim one-line account, its body on a
       // click. Every other notice keeps the ● card with its body inline.
       if (frame.agentMessage === true) {

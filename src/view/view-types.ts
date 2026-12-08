@@ -210,6 +210,8 @@ export interface GoalPanelInfo {
   /** Present exactly while `phase` is `blocked`: the stable code plus a
    *  human/model-readable reason. */
   blockedReason?: { code: string; message: string }
+  /** When the goal was created; the footer clocks its run against this. */
+  createdAt?: number
 }
 
 /** One unfinished direct subagent as a panel row. */

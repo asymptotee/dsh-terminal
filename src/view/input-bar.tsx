@@ -12,7 +12,7 @@ import stringWidth from 'string-width'
 import type { ScrollAction } from './terminal.ts'
 import { clickFromInput, containsMouseReport, moveFromInput, wheelDeltaFromInput } from './terminal.ts'
 import type { ClickPosition } from './terminal.ts'
-import type { CommandInfo, InputHandlers, PickerPopupView, StatusInfo } from './view-types.ts'
+import type { CommandInfo, GoalPanelInfo, InputHandlers, PickerPopupView, StatusInfo } from './view-types.ts'
 import { padToWidth, titledRule, truncateToWidth, wrapToWidth } from './text-helpers.ts'
 import { useTerminalSize, useTerminalWidth } from './use-terminal.ts'
 import { StatusBar } from './chrome.tsx'
@@ -62,6 +62,7 @@ export function InputBar({
   commands = [],
   picker,
   status,
+  goal,
 }: {
   handlers: InputHandlers
   approvalPending: boolean
@@ -132,6 +133,8 @@ export function InputBar({
   /** The footer facts; the completion menu opens above the box and never
    *  displaces them. */
   status?: StatusInfo
+  /** The standing goal, trailing the footer's session line. */
+  goal?: GoalPanelInfo
 }): React.JSX.Element {
   // A ref mirror keeps the key handler's reads fresh even when several keys
   // land inside one render cycle (ink throttles re-renders).
@@ -650,7 +653,7 @@ export function InputBar({
           ❯ {truncateToWidth(childReadOnlyNote ?? READ_ONLY_CHILD_NOTE, Math.max(0, width - 2))}
         </Text>
         {readOnlyRule}
-        <StatusBar status={status} />
+        <StatusBar status={status} {...(goal === undefined ? {} : { goal })} />
       </Box>
     )
   }
@@ -762,7 +765,7 @@ export function InputBar({
           </>
         )}
       {rule}
-      <StatusBar status={status} />
+      <StatusBar status={status} {...(goal === undefined ? {} : { goal })} />
     </Box>
   )
 }

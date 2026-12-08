@@ -585,6 +585,31 @@ describe('fold: notices', () => {
     return folded.state.frames[0] as Extract<Frame, { kind: 'notice' }> | undefined
   }
 
+  it('reads the goal tool wrap-up as a plain ● account, its instruction hidden', () => {
+    // The upstream account is `<action>: <objective>`; the terminal says
+    // `Goal complete: <objective>` on the standard ● row — no body (the body
+    // is an instruction to the model, not text for the reader) and none of the
+    // dim "message from elsewhere" treatment, which is for other agents.
+    const fold = (summary: string, text: string): Frame | undefined => foldEvent(
+      createFrameState(),
+      ev('user/message', createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: 'tool-goal', form: 'notice', summary } as unknown as MessageSource,
+      })),
+      deps(),
+    ).state.frames[0]
+    const done = fold('complete: 延时10秒钟', '<goal_complete>\nObjective: "延时10秒钟"\nWrite the closing message now.\n</goal_complete>')
+    expect(done).toMatchObject({ kind: 'notice', summary: 'Goal complete: 延时10秒钟', goalNotice: true })
+    expect((done as Extract<Frame, { kind: 'notice' }>).body).toBeUndefined()
+    // The blocked report keeps the same shape.
+    const blocked = fold('blocked: 延时10秒钟', '<goal_blocked>\nBlocked: "too slow"\n</goal_blocked>')
+    expect(blocked).toMatchObject({ kind: 'notice', summary: 'Goal blocked: 延时10秒钟', goalNotice: true })
+    // An account without the action prefix falls through to the raw summary
+    // rather than guessing at its shape.
+    const unknown = fold('something else', 'text')
+    expect(unknown).toMatchObject({ kind: 'notice', summary: 'something else' })
+  })
+
   it('rewrites a bash settlement into a named sentence with its exit code', () => {
     const frame = foldJobNotice('bash sleep 5 && echo "done" [status: completed, exit code: 0]')
     expect(frame?.summary).toBe('Background command "sleep 5 && echo "done"" completed (exit code: 0)')

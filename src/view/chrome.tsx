@@ -13,6 +13,7 @@ import stringWidth from 'string-width'
 import type { FrameState } from '../fold/frames.ts'
 import type { GoalPanelInfo, Overlay, PendingUserEcho, PlanReviewNarrowed, QuestionDraft, QuestionItem, StatusInfo, StatusJobsSummary } from './view-types.ts'
 import { formatContext, formatElapsed, formatTokenCount, shortenCwd, toolLabel, truncateToWidth, wrapToWidth } from './text-helpers.ts'
+import { useTerminalWidth } from './use-terminal.ts'
 
 /** How long the task board lingers after its last task completes, before the
  *  whole section disappears at once — enough time to read the final state. */
@@ -55,11 +56,33 @@ function JobsSegment({ summary }: { summary: StatusJobsSummary }): React.JSX.Ele
 /** The fixed footer: model, session, working state, context usage, and scrollback hint. */
 export function StatusBar({
   status,
+  goal,
 }: {
   status: StatusInfo | undefined
+  /** The standing goal, shown at the session line's right edge. */
+  goal?: GoalPanelInfo
 }): React.JSX.Element {
-  if (status === undefined) return <></>
+  if (status === undefined) {
+    // A session without a status report can still carry a goal; give it the
+    // row it would have shared with the session facts.
+    if (goal === undefined) return <></>
+    return (
+      <Box flexDirection="row" marginBottom={1} paddingLeft={2}>
+        <Box flexGrow={1} />
+        <GoalSegment goal={goal} />
+      </Box>
+    )
+  }
   const jobs = status.jobs
+  const width = useTerminalWidth()
+  const facts = `${status.model}${status.effort !== undefined ? ` · ${status.effort}` : ''}`
+    + ` · ${shortenCwd(status.cwd)}`
+    + (status.context !== undefined ? ` · context: ${formatContext(status.context)}` : '')
+  // The goal shares the session line only when both fit whole: a wrapped
+  // context figure under a right-aligned clause reads as two unrelated
+  // fragments. When it does not fit, the goal takes the row below, still
+  // flush right.
+  const shareRow = goal !== undefined && stringWidth(facts) + 2 + stringWidth(goalLineText(goal)) + 2 <= width
   return (
     // The two-column lead aligns the footer under the panels' header column
     // (the Workflow run header's indent). The standing facts read as one
@@ -68,13 +91,22 @@ export function StatusBar({
     // of the model in effect, so it belongs beside the model it describes.
     <Box flexDirection="column" marginBottom={1} paddingLeft={2}>
       <Box flexDirection="row">
-        <Text dimColor>
-          {status.model}
-          {status.effort !== undefined ? ` · ${status.effort}` : ''}
-          {' · '}{shortenCwd(status.cwd)}
-          {status.context !== undefined ? ` · context: ${formatContext(status.context)}` : ''}
-        </Text>
+        <Text dimColor>{facts}</Text>
+        {/* The goal closes the session line: it is the session's own
+            predicate, so it belongs with the facts describing this session. */}
+        {!shareRow ? null : (
+          <>
+            <Box flexGrow={1} />
+            <GoalSegment goal={goal} />
+          </>
+        )}
       </Box>
+      {goal === undefined || shareRow ? null : (
+        <Box flexDirection="row">
+          <Box flexGrow={1} />
+          <GoalSegment goal={goal} />
+        </Box>
+      )}
       {status.mode !== undefined || status.planMode === true || jobs !== undefined
         ? (
           // No dimColor on the row itself: ANSI dim would inherit into the
@@ -582,54 +614,73 @@ export function PlanPanel({ todos }: { todos: FrameState['plan'] & object }): Re
   )
 }
 
-/** The header's state word: the phase fused with the continuation switch,
- *  the web client's English dictionary — an active goal reads `ongoing` only
- *  while armed; disarmed it is `inactive` (someone must resume it), and the
- *  bare armed/disarmed jargon never reaches the screen. */
-function goalStateLabel(goal: GoalPanelInfo): string {
+/** The goal's state as a plain predicate — `goal is ongoing` — one clause for
+ *  each phase. The words are the web client's English dictionary: an active
+ *  goal reads `ongoing` while the continuation switch is armed, `inactive`
+ *  once it is off (someone must resume it). The bare armed/disarmed jargon
+ *  never reaches the screen. */
+export function goalStateLabel(goal: GoalPanelInfo): string {
   if (goal.phase === 'active') return goal.activation === 'armed' ? 'ongoing' : 'inactive'
   if (goal.phase === 'paused') return 'paused'
   if (goal.phase === 'blocked') return 'blocked'
   return 'complete'
 }
 
-/** The glyph trailing the state word — the task board's vocabulary: ◼ light
- *  blue while the goal runs unattended, ⊘ dim once the switch is off (the
- *  inactive/paused pair, inert rather than failed), ✘ red when blocked, ✔
- *  green once complete. */
-function goalStateGlyph(goal: GoalPanelInfo): React.JSX.Element {
-  if (goal.phase === 'active') return goal.activation === 'armed' ? <Text color="#a5d8ff">◼</Text> : <Text dimColor>⊘</Text>
-  if (goal.phase === 'paused') return <Text dimColor>⊘</Text>
-  if (goal.phase === 'blocked') return <Text color="red">✘</Text>
-  return <Text color="green">✔</Text>
+/** The goal's run time, parenthesized and rendered only where the run length
+ *  means something: while it is going, and once it has finished. A paused,
+ *  inactive, or blocked goal has no running clock to report. A goal that has
+ *  just been created (or whose creation time the projection did not carry)
+ *  shows nothing rather than a misleading `(0s)`. */
+function goalDuration(goal: GoalPanelInfo, now: number): string | undefined {
+  // A disarmed goal is not running, so its clock would be a lie: only an
+  // armed goal and a finished one have a run to report.
+  const running = goal.phase === 'active' && goal.activation === 'armed'
+  if (!running && goal.phase !== 'complete') return undefined
+  if (goal.createdAt === undefined) return undefined
+  const ms = now - goal.createdAt
+  if (ms < 1000) return undefined
+  return `(${formatElapsed(ms)})`
 }
 
-/** The standing goal as a two-row strip below the plan board and above the
- *  heartbeat: a header carrying the fused state word, its glyph, and the round
- *  progress, then the objective on a `⎿` connector. Blocked goals add a reason
- *  row. Purely display — the goal strip takes no keys and never joins panel
- *  navigation. */
-export function GoalPanel({ goal }: { goal: GoalPanelInfo }): React.JSX.Element {
+/** The goal's trailing clauses as plain pieces, so the rendered segment and the
+ *  width measurement share one source: the optional duration, then — while
+ *  blocked — the reason's code. */
+function goalTail(goal: GoalPanelInfo, now: number): { duration?: string; reason?: string } {
+  const duration = goalDuration(goal, now)
+  const reason = goal.phase === 'blocked' && goal.blockedReason !== undefined ? goal.blockedReason.code : undefined
+  return {
+    ...duration === undefined ? {} : { duration },
+    ...reason === undefined ? {} : { reason },
+  }
+}
+
+/** The goal as the last segment of the footer's session line: the state as a
+ *  predicate (`goal is ongoing (2m 15s)`), and — while blocked — the reason's
+ *  code. No glyph: the word already carries the state. The objective and the
+ *  round count stay out too — one belongs to the goal itself, the other would
+ *  tick every second and pull the eye away from the session facts. */
+export function GoalSegment({ goal }: { goal: GoalPanelInfo }): React.JSX.Element {
+  // The clock re-reads on every render: the footer already repaints with the
+  // heartbeat's animation, so the duration ticks without a timer of its own.
+  const { duration, reason } = goalTail(goal, Date.now())
   return (
-    // Same two-column lead as the plan: the goal header joins the panels'
-    // shared header column, its `⎿` objective row shifting with it.
-    <Box flexDirection="column" marginBottom={1} paddingLeft={2}>
-      <Text>
-        Goal · {goalStateLabel(goal)} {goalStateGlyph(goal)}
-        {' · round '}
-        {goal.roundsStarted}/{goal.maxGoalRounds}
-      </Text>
-      {/* The objective's `⎿` sits at column two — absolutely aligned with the
-          bash tool output connector in the transcript; dim is scoped to the
-          connector and the text so it does not mute the header's glyph. The
-          blocked-reason `⊘` keeps its place under the objective text. */}
-      <Text><Text dimColor>⎿  </Text><Text dimColor>{goal.objective}</Text></Text>
-      {goal.phase === 'blocked' && goal.blockedReason !== undefined
-        ? <Text dimColor>   ⊘ {goal.blockedReason.code}: {goal.blockedReason.message}</Text>
-        : null}
-    </Box>
+    <Text color="#a5d8ff">
+      goal is {goalStateLabel(goal)}
+      {duration === undefined ? null : <Text> {duration}</Text>}
+      {reason === undefined ? null : <><Text dimColor> · </Text><Text dimColor>{reason}</Text></>}
+    </Text>
   )
 }
+
+/** The same segment as plain text, for measuring it before letting it share a
+ *  row. */
+export function goalLineText(goal: GoalPanelInfo, now = Date.now()): string {
+  const { duration, reason } = goalTail(goal, now)
+  return `goal is ${goalStateLabel(goal)}`
+    + (duration === undefined ? '' : ` ${duration}`)
+    + (reason === undefined ? '' : ` · ${reason}`)
+}
+
 
 /** How many transcript rows the pill floats above the window's bottom. */
 export const PILL_BOTTOM_ROWS = 1

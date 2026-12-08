@@ -760,7 +760,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       goalBase = undefined
       return
     }
-    const { goal, roundsStarted } = current
+    const { goal, roundsStarted, createdAt } = current
     goalBase = {
       objective: goal.objective,
       phase: goal.phase as GoalPhase,
@@ -768,6 +768,9 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       maxGoalRounds: goal.maxGoalRounds,
       activation: goalActivation,
       ...goal.blockedReason === undefined ? {} : { blockedReason: goal.blockedReason },
+      // The projection carries the create mutation's timestamp beside the
+      // snapshot; the footer clocks the goal's run against it.
+      ...createdAt === undefined ? {} : { createdAt },
     }
   }
 

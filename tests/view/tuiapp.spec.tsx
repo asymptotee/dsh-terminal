@@ -321,6 +321,21 @@ describe('TuiApp rendering', () => {
     expect(frame).not.toContain('┌')
   })
 
+  it('renders the goal settlement as a plain ● row, not the dim message treatment', async () => {
+    const frames: Frame[] = [{ kind: 'notice', seq: 1, summary: 'Goal complete: 延时10秒钟', goalNotice: true }]
+    const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
+    const text = app.lastFrame() ?? ''
+    expect(text).toContain('● Goal complete: 延时10秒钟')
+    // Not the dim "message from elsewhere" account: the row is a normal ● line.
+    const row = text.split('\n').find(line => line.includes('Goal complete')) ?? ''
+    expect(row.trimStart().startsWith('●')).toBe(true)
+    // No body to open, so a click changes nothing.
+    const before = app.frames.length
+    app.stdin.write('\x1b[<0;3;1M')
+    await settled(60)
+    expect(app.frames.length).toBe(before)
+  })
+
   it('renders a notice frame with its account line and whole body', () => {
     const frames: Frame[] = [
       { kind: 'notice', seq: 1, summary: 'Background subagent child-1 finished.', body: 'a\nb\nc\nd\ne\nf\ng\nh' },
