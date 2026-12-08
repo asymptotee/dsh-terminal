@@ -86,7 +86,31 @@ describe('episodeLabel', () => {
     expect(runClause(callsOf('read', 'read'))).toBe('read 2 files')
   })
 
-  it('shows an in-flight wait with its elapsed time and its cap', async () => {
+  it('hangs a long live invocation\'s wrapped rows under the connector', async () => {
+    // A command too long for one row folds to a single line (`; ` between
+    // statements) and then wraps; every continuation row indents five columns,
+    // landing under the first row's text rather than at the screen edge.
+    const script = 'set -x\ncd /work\nmkdir smoke'
+    const pad = Array.from({ length: 30 }, (_, i) => `argument-number-${i}`).join(' ')
+    const running: Frame = {
+      kind: 'tool', seq: 1, turn: 1, step: 1, callId: 'c1', name: 'bash',
+      args: { command: `${script} ${pad}` },
+      call: { card: 'terminal', title: `${script} ${pad}` },
+      startedAt: Date.now(),
+    }
+    const { lastFrame } = renderApp(<TuiApp state={state([running])} handlers={noopHandlers()} />)
+    await settled(60)
+    const rows = (lastFrame() ?? '').split('\n')
+    const first = rows.findIndex(row => row.includes('set -x; cd /work; mkdir smoke'))
+    expect(rows[first]).toContain('⎿')
+    // The fold keeps the statements on one logical line.
+    expect(rows[first]).toContain('set -x; cd /work; mkdir smoke')
+    // The wrapped continuation indents under the connector's text column.
+    expect(rows[first + 1]).toMatch(/^ {5}\S/)
+    expect(rows[first + 1]).toContain('argument-number-')
+  })
+
+it('shows an in-flight wait with its elapsed time and its cap', async () => {
     const waiting: Frame = {
       kind: 'tool', seq: 5, turn: 1, step: 1, callId: 'w1', name: 'wait_agent',
       args: { timeout_ms: 120_000 },

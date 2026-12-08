@@ -606,9 +606,10 @@ export function episodeRowHeight(
     if (part.kind === 'thinking') {
       rows += wrapToWidth(part.thinking.text, Math.max(1, width - 4)).slice(-THOUGHT_WINDOW_LINES).length
     } else {
-      // The running command line: the full invocation under the `⎿`
-      // connector, wrapped at the terminal width.
-      rows += wrapToWidth(`  ⎿  ${shellInvocation(part.frame)}`, width).length
+      // The running call: its own line breaks kept, each wrapped at the width
+      // left after the connector's five-column indent — the same rows the
+      // live block paints.
+      rows += liveCallLines(part.frame, width).length
     }
   }
   return rows
@@ -724,16 +725,22 @@ export function EpisodeRow({
             /* Collapsed and running a call: a shell call shows the command
                itself, a wait shows what it is waiting for and for how long
                it has been waiting — the one place the model is visibly
-               stuck. Either leaves this line the moment its card is built. */
+               stuck. Either leaves this line the moment its card is built.
+               A multi-line invocation keeps its own line breaks, every line
+               hanging under the `⎿` connector's text column, so the block
+               reads as one command rather than a first line with a stray
+               tail. */
             <Box
               key={`running:${part.frame.callId}`}
               flexDirection="column"
               marginTop={liveParts[0]?.kind === 'thinking' ? 1 : 0}
             >
-              <Text>
-                <Text dimColor>{'  ⎿  '}</Text>
-                <Text dimColor>{liveCallLine(part.frame)}</Text>
-              </Text>
+              {liveCallLines(part.frame, width).map((line, lineIndex) => (
+                <Text key={lineIndex} dimColor>
+                  {lineIndex === 0 ? '  ⎿  ' : '     '}
+                  {line}
+                </Text>
+              ))}
             </Box>
           ))}
     </Box>
@@ -859,6 +866,15 @@ function liveCallLine(frame: Extract<Frame, { kind: 'tool' }>, now = Date.now())
   const cap = typeof args.timeout_ms === 'number' ? Math.round(args.timeout_ms / 1000) : 30
   const elapsed = Math.max(0, Math.round((now - (frame.startedAt ?? now)) / 1000))
   return `waiting for a teammate ${elapsed}s · up to ${cap}s`
+}
+
+/** The live call's rows, ready to render under the `⎿` connector. The
+ *  invocation folds to one logical line (`; ` between statements, the shell
+ *  one-liner reading the panels use too), then wraps at the width left after
+ *  the connector's five columns — so a long command's continuation rows hang
+ *  under the first row's text instead of running back to the screen edge. */
+function liveCallLines(frame: Extract<Frame, { kind: 'tool' }>, width: number): string[] {
+  return wrapToWidth(liveCallLine(frame), Math.max(1, width - 5))
 }
 
 /**
