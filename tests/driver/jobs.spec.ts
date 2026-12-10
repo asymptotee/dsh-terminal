@@ -1,6 +1,8 @@
 /** The driver's jobs surfaces: the footer summary, the Background list, the detail view, and the two-step kill. */
 
 import { describe, expect, it, vi } from 'vitest'
+import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
 import { bench } from '../helpers/bench.ts'
 
 describe('jobs surfaces', () => {
@@ -62,6 +64,100 @@ describe('jobs surfaces', () => {
 
   const runningJob = (id: string, over?: Partial<FakeJob>): FakeJob =>
     ({ id, kind: 'bash', label: `sleep 300 && echo ${id}`, status: 'running', startedAt: Date.now() - 12_000, ...over })
+
+  /** Append the durable registration record the registry writes, carrying the
+   *  creating call — the only place the job↔call pairing appears. */
+  const appendRegistration = (session: { append: unknown }, jobId: string, callId?: string): void => {
+    ;(session.append as unknown as (type: string, data: unknown) => void)('job/registered', {
+      jobId,
+      owner: 'session',
+      kind: 'bash',
+      label: `sleep 300 && echo ${jobId}`,
+      startedAt: Date.now(),
+      ...callId === undefined ? {} : { toolCall: { callId, rootCallId: callId } },
+    })
+  }
+
+  it('leaves a foreground job out of the footer until the call stops waiting on it', async () => {
+    const fake = fakeRegistry()
+    const callId = ToolCallId('c-foreground')
+    fake.rows.push(runningJob('bash-fg'))
+    const test = await bench({
+      jobs: fake.registry,
+      tools: { get: () => ({ presentCall: () => ({ card: 'terminal', title: 'sleep 90' }) }) },
+      seed(session) {
+        session.append('tool/call', { turn: 1, step: 1, callId, name: 'bash', arguments: '{"command":"sleep 90"}' })
+        appendRegistration(session, 'bash-fg', callId)
+      },
+      afterPrompt: () => {},
+    })
+    await settle()
+    // The call is still in flight: the model is waiting on it, so the job is
+    // the transcript's live row, not background work.
+    expect(test.views.at(-1)?.status?.jobs).toBeUndefined()
+    // The call returns while the process keeps running (a promote): now the
+    // work is behind the model's back and the segment appears.
+    test.agent.session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({
+        callId,
+        content: [{ type: 'text', text: '[still running after 60000ms; moved to background job bash-fg]' }],
+        isError: false,
+      }),
+    }, { surfaceOp: 'append' })
+    await settle()
+    expect(test.views.at(-1)?.status?.jobs?.segments).toEqual([{ word: 'shell', count: 1 }])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('counts a job with no recorded call as background work', async () => {
+    // A registration outside the visible log window (or a producer that does
+    // not go through a tool) has no pairing to check, so it reads as handed
+    // off — the conservative choice: never hide a real background job.
+    const fake = fakeRegistry()
+    fake.rows.push(runningJob('bash-orphan'))
+    const test = await bench({
+      jobs: fake.registry,
+      seed: session => appendRegistration(session, 'bash-orphan'),
+      afterPrompt: () => {},
+    })
+    await settle()
+    expect(test.views.at(-1)?.status?.jobs?.segments).toEqual([{ word: 'shell', count: 1 }])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('keeps a waiting job out of the Background list it cannot have opened', async () => {
+    // The list is reached through the footer's segment, which counts detached
+    // jobs only; a row the footer never counted must not appear inside it.
+    const fake = fakeRegistry()
+    const callId = ToolCallId('c-list')
+    fake.rows.push(runningJob('bash-waiting'), runningJob('bash-detached'))
+    const test = await bench({
+      jobs: fake.registry,
+      tools: { get: () => ({ presentCall: () => ({ card: 'terminal', title: 'sleep 90' }) }) },
+      seed(session) {
+        session.append('tool/call', { turn: 1, step: 1, callId, name: 'bash', arguments: '{"command":"sleep 90"}' })
+        appendRegistration(session, 'bash-waiting', callId)
+        appendRegistration(session, 'bash-detached')
+      },
+      afterPrompt: () => {},
+    })
+    await settle()
+    expect(test.views.at(-1)?.status?.jobs?.segments).toEqual([{ word: 'shell', count: 1 }])
+    test.handlers.onPanelOpen()
+    test.handlers.onPanelEnter()
+    await settle()
+    expect(test.views.at(-1)?.jobsList?.active.map(row => row.id)).toEqual(['bash-detached'])
+    expect(test.views.at(-1)?.jobsList?.activeSummary).toBe('1 active shell')
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
 
   it('counts live jobs in the footer and moves settled rows to the history', async () => {
     const fake = fakeRegistry()

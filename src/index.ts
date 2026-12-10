@@ -346,6 +346,12 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
    *  settled rows under its `Earlier in this session` header, so rows are
    *  kept (capped at JOBS_HISTORY_MAX settled) rather than retired. */
   const jobsRows = new Map<string, JobDisplayState>()
+  /** Job id → the tool call that registered it. The registry's projection
+   *  omits `toolCall`, but the durable `job/registered` event carries it, and
+   *  that pairing is what tells a job the model is still waiting on (a
+   *  foreground call) from one it has handed off (background, or a foreground
+   *  call promoted on timeout). See {@link jobIsDetached}. */
+  const jobCalls = new Map<string, string>()
   /** The Background list is open below the input bar (opened from the
    *  footer's jobs segment; Esc closes it back there). */
   let jobsListOpen = false
@@ -774,6 +780,22 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     }
   }
 
+  /**
+   * Record the creating tool call a durable `job/registered` event names. The
+   * registry's live projection drops `toolCall`, so this is the only place the
+   * pairing between a job and the call that started it is visible; the
+   * detach test above reads it back. Runs on the replay (a resumed session's
+   * still-live jobs) and on the live bus alike.
+   */
+  function trackJobCall(event: SessionEvent): void {
+    const data = event.data as { jobId?: unknown; toolCall?: { callId?: unknown } }
+    const jobId = typeof data.jobId === 'string' ? data.jobId : undefined
+    const callId = typeof data.toolCall?.callId === 'string' ? data.toolCall.callId : undefined
+    if (jobId === undefined) return
+    if (callId === undefined) jobCalls.delete(jobId)
+    else jobCalls.set(jobId, callId)
+  }
+
   /** Upsert one registry job view into the driver's own table. */
   function upsertJobRow(job: JobViewShape): void {
     jobsRows.set(job.id, {
@@ -804,6 +826,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       const live = row.status === 'running' || row.status === 'stopping'
       if (!listed.has(id) && live && jobsOpen !== id) {
         jobsRows.delete(id)
+        jobCalls.delete(id)
         dropped = true
       }
     }
@@ -814,6 +837,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       const [id] = settled[index]!
       if (jobsOpen !== id) {
         jobsRows.delete(id)
+        jobCalls.delete(id)
         dropped = true
       }
     }
@@ -859,20 +883,42 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     return row.status === 'running' || row.status === 'stopping'
   }
 
-  /** The count of live jobs — what the footer's segment counts and what
-   *  keeps the panel tick running. */
+  /**
+   * Whether a live job is *detached*: the model has stopped waiting on it.
+   *
+   * Every shell call registers a job — a foreground one included, which the
+   * bash tool starts and then waits on. Counting those in the footer would
+   * flash `1 shell` for the duration of every `ls`. The registry's projection
+   * omits the creating call, but the durable `job/registered` event carries
+   * it, so `jobCalls` holds the pairing and the fold's pending set says
+   * whether that call is still in flight: a call still pending is being
+   * awaited (foreground, nothing to report); a call that already returned
+   * left its job running behind it — `run_in_background`, or a foreground
+   * call promoted on timeout. A job with no recorded call (registered before
+   * the resumed log window) reads as detached.
+   */
+  function jobIsDetached(row: JobDisplayState): boolean {
+    const callId = jobCalls.get(row.id)
+    return callId === undefined || !state.pendingTools.has(callId)
+  }
+
+  /** The count of *detached* live jobs — what the footer's segment counts,
+   *  what the ↓ ladder lands on, and what keeps the panel tick running. */
   function liveJobsCount(): number {
     let count = 0
-    for (const row of jobsRows.values()) if (jobIsLive(row)) count += 1
+    for (const row of jobsRows.values()) if (jobIsLive(row) && jobIsDetached(row)) count += 1
     return count
   }
 
   /** The Background list's display order: live rows first (newest
    *  registration leads), then the settled history (newest first). The
-   *  jobsSelected cursor indexes this order. */
+   *  jobsSelected cursor indexes this order. Live rows are the *detached*
+   *  ones, the same set the footer counts: a call the model is still waiting
+   *  on is not background work, and listing it here would contradict the
+   *  segment that opened this list. */
   function jobsDisplayRows(): JobDisplayState[] {
     const rows = [...jobsRows.values()]
-    const live = rows.filter(jobIsLive).reverse()
+    const live = rows.filter(row => jobIsLive(row) && jobIsDetached(row)).reverse()
     const earlier = rows.filter(row => !jobIsLive(row)).reverse()
     return [...live, ...earlier]
   }
@@ -901,6 +947,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     }
     if (event.type === 'removed') {
       jobsRows.delete(event.job.id)
+      jobCalls.delete(event.job.id)
       if (jobsOpen === event.job.id) closeJobOutput()
       scheduleRender(true)
       return
@@ -922,7 +969,10 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
    *  live only in the Background list's history section), the segment turning
    *  blue while the rung holds the cursor. */
   function jobsFooter(): StatusJobsSummary | undefined {
-    const live = [...jobsRows.values()].filter(jobIsLive)
+    // The footer reports work the model handed off, not the call it is still
+    // blocked on: a foreground shell already has its own live row in the
+    // transcript, and counting it here would flash the segment on every `ls`.
+    const live = [...jobsRows.values()].filter(row => jobIsLive(row) && jobIsDetached(row))
     if (live.length === 0) return undefined
     const counts = new Map<string, number>()
     for (const row of live) {
@@ -1407,6 +1457,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
   for (const event of agent.session.snapshotEvents()) {
     trackUsage(event)
     trackWorkflow(event, false)
+    if ((event.type as string) === 'job/registered') trackJobCall(event)
     state = foldEvent(state, event, deps).state
   }
 
@@ -1475,6 +1526,9 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       return
     }
     trackUsage(event)
+    // The job↔call pairing only exists on this durable event; adopt() below
+    // re-renders with it in place, so the footer's detach test sees it.
+    if ((event.type as string) === 'job/registered') trackJobCall(event)
     if (PERMISSION_KNOB_EVENTS.has(event.type as string)) queuePermissionBadge(event)
     if (PLAN_BADGE_EVENTS.has(event.type as string)) refreshPlanBadge()
     if ((event.type as string) === 'model/selection') {
