@@ -663,7 +663,7 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     expect(frame).toContain('     b.txt')
   })
 
-  it('renders a diff card with its path lines', () => {
+  it('renders a whole-file write as a line count and the content', () => {
     const frames: Frame[] = [{
       kind: 'tool',
       seq: 4,
@@ -680,14 +680,110 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
       result: {
         card: 'diff',
         title: 'Write a.ts',
-        diffs: [{ path: 'a.ts', oldText: '', newText: 'x\n' }],
+        diffs: [{ path: 'a.ts', oldText: null, newText: 'x\n' }],
       },
     }]
     const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
     const frame = lastFrame() ?? ''
-    expect(frame).toContain('● Write(a.ts (new))')
-    expect(frame).toContain('a.ts (new)')
-    expect(frame).toContain('+ x')
+    // The call line names the file without the `(new)` marker: the card below
+    // already states that the whole file was written.
+    expect(frame).toContain('● Write(a.ts)')
+    expect(frame).not.toContain('(new)')
+    // The result line counts the written lines, and the content follows under
+    // its line-number gutter.
+    expect(frame).toContain('Wrote 1 line to a.ts')
+    expect(frame).toMatch(/1 x/)
+  })
+
+  it('previews ten lines of a long write and hints at the rest', () => {
+    const content = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+    const frames: Frame[] = [{
+      kind: 'tool',
+      seq: 5,
+      turn: 1,
+      step: 1,
+      callId: 'c3',
+      name: 'write',
+      args: {},
+      call: { card: 'diff', title: 'Write b.ts', diffs: [{ path: 'b.ts', oldText: null, newText: content }] },
+      result: { card: 'diff', title: 'Write b.ts', diffs: [{ path: 'b.ts', oldText: null, newText: content }] },
+    }]
+    const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={40} />)
+    const frame = lastFrame() ?? ''
+    expect(frame).toContain('Wrote 25 lines to b.ts')
+    // The preview stops at the tenth line and names what it held back.
+    expect(frame).toContain('line 10')
+    expect(frame).not.toContain('line 11')
+    expect(frame).toContain('… +15 lines')
+  })
+
+  it('reveals a long write in full on a click', async () => {
+    const content = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+    const frames: Frame[] = [{
+      kind: 'tool',
+      seq: 6,
+      turn: 1,
+      step: 1,
+      callId: 'c4',
+      name: 'write',
+      args: {},
+      call: { card: 'diff', title: 'Write c.ts', diffs: [{ path: 'c.ts', oldText: null, newText: content }] },
+      result: { card: 'diff', title: 'Write c.ts', diffs: [{ path: 'c.ts', oldText: null, newText: content }] },
+    }]
+    const app = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} viewportRows={40} />)
+    await settled(60)
+    let text = app.lastFrame() ?? ''
+    expect(text).toContain('… +15 lines')
+    // The card's own rows are the target: click the call line, which leads it.
+    const row = text.split('\n').findIndex(line => line.includes('Wrote 25 lines'))
+    expect(row).toBeGreaterThanOrEqual(0)
+    app.stdin.write(`\x1b[<0;3;${row}M`)
+    await settled(80)
+    const opened = app.lastFrame() ?? ''
+    expect(opened).toContain('line 25')
+    expect(opened).not.toContain('… +15 lines')
+    // A second click folds it back to the preview.
+    const bodyRow = opened.split('\n').findIndex(line => line.includes('line 25'))
+    app.stdin.write(`\x1b[<0;3;${bodyRow}M`)
+    await settled(80)
+    expect(app.lastFrame() ?? '').toContain('… +15 lines')
+  })
+
+  it('keeps a short write inert and styles only the gutter dim', async () => {
+    const content = Array.from({ length: 4 }, (_, i) => `line ${i + 1}`).join('\n') + '\n'
+    const frame: Frame = {
+      kind: 'tool',
+      seq: 7,
+      turn: 1,
+      step: 1,
+      callId: 'c5',
+      name: 'write',
+      args: {},
+      call: { card: 'diff', title: 'Write d.ts', diffs: [{ path: 'd.ts', oldText: null, newText: content }] },
+      result: { card: 'diff', title: 'Write d.ts', diffs: [{ path: 'd.ts', oldText: null, newText: content }] },
+    }
+    const app = renderApp(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+    await settled(60)
+    const before = app.lastFrame() ?? ''
+    expect(before).toContain('Wrote 4 lines to d.ts')
+    // Nothing is held back, so there is no hint row and clicking changes nothing.
+    expect(before).not.toContain('… +')
+    const row = before.split('\n').findIndex(line => line.includes('Wrote 4 lines'))
+    app.stdin.write(`\x1b[<0;3;${row}M`)
+    await settled(80)
+    expect(app.lastFrame()).toBe(before)
+    // The connector, the count and the line number are dim; the written text
+    // itself is not — no escape wraps it, so it keeps the terminal's default
+    // foreground on the plain background.
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const raw = renderRaw(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+      expect(raw).toMatch(/\u001b\[2m  ⎿  Wrote 4 lines to d\.ts\u001b\[22m/)
+      expect(raw).toMatch(/\u001b\[2m     1 \u001b\[22mline 1/)
+    } finally {
+      chalk.level = previous
+    }
   })
 
   it('renders long tool output whole, with no expand hint', async () => {

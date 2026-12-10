@@ -49,7 +49,7 @@ import {
   WelcomeBlock,
 } from './chrome.tsx'
 import { JobDetail, JobsList, SubagentPanel, TASK_COLUMN_MIN_TERMINAL, TaskColumn, taskColumnWidth, TeamPanel, WorkflowPanel } from './panels.tsx'
-import { EpisodeRow, episodeRowHeight, FrameRow, frameKey, isFoldableCall, isLiveThinking, isReasoningOnly, isRunningCall, PlanDocument, planMarkdownOf } from './transcript.tsx'
+import { EpisodeRow, episodeRowHeight, FrameRow, frameKey, isFoldableCall, isLiveThinking, isReasoningOnly, isRunningCall, PlanDocument, planMarkdownOf, writeCardIsExpandable, writeCardRows } from './transcript.tsx'
 import type { EpisodePart } from './transcript.tsx'
 import { trimNewline, wrapToWidth } from './text-helpers.ts'
 import { InputBar, PickerPopup, READ_ONLY_CHILD_NOTE } from './input-bar.tsx'
@@ -699,6 +699,11 @@ export function TuiApp({
   // A collapsed run of settled shell calls, opened by a left click: the same
   // interaction as a settled thinking block, keyed by the run's own row key.
   const [groupsExpanded, setGroupsExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  // A whole-file write's preview, opened by a left click on its card: the same
+  // interaction again, keyed by the frame's row. Only a card whose content
+  // runs past the preview line count is a target — a short write has nothing
+  // to reveal, so clicking it must not swallow the gesture.
+  const [writeExpanded, setWriteExpanded] = useState<ReadonlySet<string>>(() => new Set())
   // The collapsible row the pointer rests on — a settled thinking header or a
   // shell run's count row: it drops its dim until the pointer leaves.
   // Identity-stable updates — motion reports arrive in floods and only an
@@ -773,6 +778,11 @@ export function TuiApp({
       if (frame.kind === 'notice' && frame.agentMessage === true) {
         return frame.body === undefined ? undefined : { row: target, scoped: scopedRowKey(target) }
       }
+      // A write card opens only when its content runs past the preview: a
+      // short write has nothing to reveal, so its click stays inert.
+      if (frame.kind === 'tool' && writeCardIsExpandable(frame)) {
+        return { row: target, scoped: scopedRowKey(target) }
+      }
       if (frame.kind !== 'assistant' || frame.thinking === undefined) return undefined
       // The live block always shows its body; toggle and hover serve settled ones.
       if (frame.streaming && frame.text === '') return undefined
@@ -801,6 +811,24 @@ export function TuiApp({
     const hit = collapsibleRowAt(position)
     if (hit === undefined) return
     const { row, scoped } = hit
+    // A write card swaps its preview for the whole file. The delta is the
+    // hidden lines plus the hint row that goes away, both computed the way
+    // WriteCard lays them out.
+    if (row.kind === 'frame' && row.frame.kind === 'tool' && writeCardIsExpandable(row.frame)) {
+      const open = writeCardRows(row.frame, columns, true)
+      const closed = writeCardRows(row.frame, columns, false)
+      if (open !== undefined && closed !== undefined) {
+        pendingScrollDelta.current += writeExpanded.has(scoped) ? closed - open : open - closed
+      }
+      hoverRecheckPending.current = true
+      setWriteExpanded(current => {
+        const next = new Set(current)
+        if (next.has(scoped)) next.delete(scoped)
+        else next.add(scoped)
+        return next
+      })
+      return
+    }
     // An agent message swaps its one-line account for the body below it — the
     // account line goes away, so the delta is the body's rows minus that one.
     if (row.kind === 'frame' && row.frame.kind === 'notice' && row.frame.agentMessage === true) {
@@ -945,6 +973,7 @@ export function TuiApp({
               thinkingExpanded={thinkingExpanded.has(scoped)}
               thinkingHovered={hoveredRow === scoped}
               thinkingRef={blockElRef(scoped)}
+              writeExpanded={writeExpanded.has(scoped)}
             />
           )}
       </Box>

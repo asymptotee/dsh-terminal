@@ -24,6 +24,10 @@ import { useTerminalWidth } from './use-terminal.ts'
 /** How many reasoning lines the fixed thought window shows (the latest ones). */
 const THOUGHT_WINDOW_LINES = 5
 
+/** How many lines a collapsed write card previews before the `… +K lines`
+ *  hint; a click on the card reveals the whole file. */
+const WRITE_PREVIEW_LINES = 10
+
 /** The opened episode's band: one shade below the user echo's `#3a3a3a`, so
  *  the model's revealed work never reads as the user's own input. */
 const EPISODE_BODY_BACKGROUND = '#303030'
@@ -55,6 +59,7 @@ export function FrameRow({
   thinkingExpanded,
   thinkingHovered,
   thinkingRef,
+  writeExpanded,
 }: {
   frame: Frame
   approvalCallId: string | undefined
@@ -65,6 +70,8 @@ export function FrameRow({
   /** Registers the thinking block's element for the renderer's hit-test
    *  measurements; frames without thinking never call it. */
   thinkingRef?: (el: unknown) => void
+  /** This frame's write card was clicked open: it shows the whole file. */
+  writeExpanded?: boolean
 }): React.JSX.Element {
   // The user and command echoes pad each line to the full terminal width so
   // their background spans the row; every other frame renders its natural width.
@@ -167,7 +174,13 @@ export function FrameRow({
       )
     }
     case 'tool':
-      return <ToolRow frame={frame} awaitingApproval={frame.callId === approvalCallId} />
+      return (
+        <ToolRow
+          frame={frame}
+          awaitingApproval={frame.callId === approvalCallId}
+          writeExpanded={writeExpanded === true}
+        />
+      )
     case 'command':
       return <CommandRow frame={frame} width={width} />
     case 'interrupted':
@@ -512,6 +525,20 @@ function blockRows(text: string, width: number): number {
   return rows
 }
 
+/** The invocation a call line shows. A diff call names its files; a whole-file
+ *  write names the path alone, because the card under it already states that
+ *  the file was written in full — the `(new)` marker would repeat that. */
+function callInvocationTitle(frame: Extract<Frame, { kind: 'tool' }>): string {
+  const label = toolLabel(frame.name)
+  if (frame.call.card !== 'diff') {
+    return frame.call.title.startsWith(`${label} `) ? frame.call.title.slice(label.length + 1) : frame.call.title
+  }
+  const wholeFile = frame.name === 'write'
+  return frame.call.diffs
+    .map(diff => `${diff.path}${!wholeFile && diff.oldText === null ? ' (new)' : ''}`)
+    .join(', ')
+}
+
 /** The rows one tool call's `● Label(folded invocation)` line occupies: the
  *  invocation wraps at the hanging budget (the terminal width minus the
  *  `● Label(` lead-in), each continuation row aligning under the first
@@ -519,11 +546,72 @@ function blockRows(text: string, width: number): number {
  *  The shared budget helper of the call line and its height mirror. */
 function callLineWrap(frame: Extract<Frame, { kind: 'tool' }>, width: number): string[] {
   const label = toolLabel(frame.name)
-  const title = frame.call.card === 'diff'
-    ? frame.call.diffs.map(diff => `${diff.path}${diff.oldText === null ? ' (new)' : ''}`).join(', ')
-    : frame.call.title.startsWith(`${label} `) ? frame.call.title.slice(label.length + 1) : frame.call.title
+  const title = callInvocationTitle(frame)
   const hang = stringWidth(label) + 3
   return wrapToWidth(`${foldInvocationLine(title)})`, Math.max(1, width - hang))
+}
+
+/** A whole-file write's card payload: the path, the written lines without the
+ *  trailing newline's empty tail, and the digit width of the line-number
+ *  gutter. Undefined for every other shape — an edit, a patch, a multi-file
+ *  diff, or a failed call keeps the ordinary diff card. */
+export interface WriteCardPayload {
+  readonly path: string
+  readonly lines: readonly string[]
+  /** Digits the right-aligned line number occupies (`279` → 3). */
+  readonly digits: number
+}
+
+/** Read the whole-file write a call settled into, or undefined when the card
+ *  is any other shape. */
+export function writeCardOf(frame: Extract<Frame, { kind: 'tool' }>): WriteCardPayload | undefined {
+  if (frame.name !== 'write' || frame.isError === true) return undefined
+  const result = frame.result
+  if (result === undefined || result.card !== 'diff' || result.diffs.length !== 1) return undefined
+  const diff = result.diffs[0]!
+  const lines = diff.newText.split('\n')
+  // A file whose content ends with a newline splits one empty tail off; the
+  // written line count is the content's own, not that terminator's.
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return { path: diff.path, lines, digits: String(lines.length).length }
+}
+
+/** The columns a body line's text starts at: the five-column connector indent,
+ *  the right-aligned line number, and its single trailing space. */
+function writeContentColumn(digits: number): number {
+  return 5 + digits + 1
+}
+
+/** The physical rows one written line occupies: the text wraps at what the
+ *  gutter leaves, its continuation rows aligning under the content column. */
+function writeLineRows(line: string, digits: number, width: number): number {
+  const content = Math.max(1, width - writeContentColumn(digits))
+  return wrapToWidth(line === '' ? ' ' : line, content).length
+}
+
+/** Whether a write card has more content than its collapsed preview shows —
+ *  the click target's test. Without this a short write is not clickable at
+ *  all: there is nothing the toggle could reveal. */
+export function writeCardIsExpandable(frame: Extract<Frame, { kind: 'tool' }>): boolean {
+  const write = writeCardOf(frame)
+  return write !== undefined && write.lines.length > WRITE_PREVIEW_LINES
+}
+
+/** The rows a write card occupies in either state, for the click toggle's
+ *  staged height delta: the header row, the shown content lines (the preview
+ *  or all of it), and the truncation hint while collapsed. */
+export function writeCardRows(
+  frame: Extract<Frame, { kind: 'tool' }>,
+  width: number,
+  expanded: boolean,
+): number | undefined {
+  const write = writeCardOf(frame)
+  if (write === undefined) return undefined
+  const shown = expanded ? write.lines.length : Math.min(WRITE_PREVIEW_LINES, write.lines.length)
+  let rows = 1
+  for (let index = 0; index < shown; index++) rows += writeLineRows(write.lines[index]!, write.digits, width)
+  if (!expanded && shown < write.lines.length) rows += 1
+  return rows
 }
 
 /** The rows one tool call's call line occupies: the wrapped line count. */
@@ -542,6 +630,10 @@ function toolCardRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): n
     case 'terminal':
       return result.output === undefined || result.output === '' ? 0 : blockRows(trimNewline(result.output), width)
     case 'diff': {
+      // A whole-file write renders its path, the line count, and a preview of
+      // the content rather than a diff against nothing.
+      const write = writeCardRows(frame, width, false)
+      if (write !== undefined) return write
       let rows = 0
       for (const diff of result.diffs) rows += 1 + inlineDiffLines(diff.oldText ?? '', diff.newText).length
       return rows
@@ -701,7 +793,9 @@ export function EpisodeRow({
                 )
                 : (
                   <Box key={part.frame.callId} flexDirection="column" marginTop={index === 0 ? 0 : 1}>
-                    <ToolRow frame={part.frame} awaitingApproval={false} />
+                    {/* An episode only absorbs foldable calls, and `write` is
+                        not one — its card never appears here. */}
+                    <ToolRow frame={part.frame} awaitingApproval={false} writeExpanded={false} />
                   </Box>
                 )
             ))}
@@ -773,7 +867,16 @@ function CommandRow({ frame, width }: {
 }
 
 /** One tool call card: the pending call view, then the completed result view. */
-function ToolRow({ frame, awaitingApproval }: { frame: Extract<Frame, { kind: 'tool' }>; awaitingApproval: boolean }): React.JSX.Element {
+function ToolRow({
+  frame,
+  awaitingApproval,
+  writeExpanded,
+}: {
+  frame: Extract<Frame, { kind: 'tool' }>
+  awaitingApproval: boolean
+  /** This frame's write card was clicked open: it shows the whole file. */
+  writeExpanded: boolean
+}): React.JSX.Element {
   const completed = frame.result !== undefined || frame.resultContent !== undefined
   // The reviewed plan is the exit_plan_mode call's own argument, so the frame
   // renders the plan itself instead of the generic call line — the web
@@ -798,7 +901,9 @@ function ToolRow({ frame, awaitingApproval }: { frame: Extract<Frame, { kind: 't
       {plan === undefined
         ? <ToolCallView frame={frame} awaitingApproval={awaitingApproval} />
         : <PlanDocument plan={plan} />}
-      {completed ? <ToolResultView frame={frame} /> : null}
+      {completed
+        ? <ToolResultView frame={frame} writeExpanded={writeExpanded} />
+        : null}
     </Box>
   )
 }
@@ -935,7 +1040,14 @@ function ToolCallView({ frame, awaitingApproval }: { frame: Extract<Frame, { kin
 
 /** The tool result card: a terminal/diff/read/generic/search/web view, or the
  *  raw result content when the card carries no text payload. */
-function ToolResultView({ frame }: { frame: Extract<Frame, { kind: 'tool' }> }): React.JSX.Element {
+function ToolResultView({
+  frame,
+  writeExpanded,
+}: {
+  frame: Extract<Frame, { kind: 'tool' }>
+  /** This frame's write card was clicked open: it shows the whole file. */
+  writeExpanded: boolean
+}): React.JSX.Element {
   const result = frame.result
   if (result === undefined) {
     const text = stripOuterCodeFence(contentToText(frame.resultContent ?? []))
@@ -947,6 +1059,10 @@ function ToolResultView({ frame }: { frame: Extract<Frame, { kind: 'tool' }> }):
         ? <IndentedBlock text={trimNewline(result.output)} {...(frame.isError ? { error: true } : {})} />
         : <></>
     case 'diff': {
+      // A whole-file write reads as what it did — a path, the line count, and
+      // the content — not as a diff against an absent before-image.
+      const write = writeCardOf(frame)
+      if (write !== undefined) return <WriteCard write={write} expanded={writeExpanded} />
       // Flatten the diffs into one row list (path lines and +/- lines) so the
       // card folds like a terminal output.
       const rows: { key: string; sign: '+' | '-' | undefined; text: string }[] = []
@@ -992,6 +1108,50 @@ function ToolResultView({ frame }: { frame: Extract<Frame, { kind: 'tool' }> }):
       return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} {...(frame.isError ? { error: true } : {})} />
     }
   }
+}
+
+/** A whole-file write's card: one `⎿` row stating what was written, then the
+ *  content under its own line-number gutter. Collapsed it previews the first
+ *  lines and closes with an `… +K lines` hint; a click on the card reveals the
+ *  file in full. The gutter, the count line and the connector are dim — the
+ *  written text itself is the card's payload and stays at full brightness, on
+ *  the plain background the surrounding transcript uses. */
+function WriteCard({
+  write,
+  expanded,
+}: {
+  write: WriteCardPayload
+  /** The click swapped the card open: every line shows, no hint row. */
+  expanded: boolean
+}): React.JSX.Element {
+  const width = useTerminalWidth()
+  const total = write.lines.length
+  const shown = expanded ? total : Math.min(WRITE_PREVIEW_LINES, total)
+  const hidden = total - shown
+  const gutter = String(total).length
+  const contentWidth = Math.max(1, width - writeContentColumn(gutter))
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>
+         {'  ⎿  '}Wrote {total} {total === 1 ? 'line' : 'lines'} to {write.path}
+      </Text>
+      {write.lines.slice(0, shown).map((line, index) => {
+        const number = String(index + 1).padStart(gutter)
+        const physical = wrapToWidth(line === '' ? ' ' : line, contentWidth)
+        return (
+          <Box key={index} flexDirection="column">
+            {physical.map((row, rowIndex) => (
+              <Text key={rowIndex}>
+                <Text dimColor>{rowIndex === 0 ? `     ${number} ` : ' '.repeat(writeContentColumn(gutter))}</Text>
+                <Text>{row}</Text>
+              </Text>
+            ))}
+          </Box>
+        )
+      })}
+      {hidden > 0 ? <Text dimColor>{'     '}… +{hidden} {hidden === 1 ? 'line' : 'lines'}</Text> : null}
+    </Box>
+  )
 }
 
 /** The Claude Code-style output block: one `⎿` connector, then aligned
