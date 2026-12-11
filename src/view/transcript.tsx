@@ -15,7 +15,8 @@ import { Box, Text } from 'ink'
 import stringWidth from 'string-width'
 import type { Frame } from '../fold/frames.ts'
 import { contentToText, stripOuterCodeFence } from '../fold/render.ts'
-import { foldInvocationLine, formatClock, formatElapsed, inlineDiffLines, padToWidth, toolLabel, trimNewline, truncateToWidth, wrapToWidth } from './text-helpers.ts'
+import { diffRowCounts, foldInvocationLine, formatClock, formatElapsed, padToWidth, toolLabel, trimNewline, truncateToWidth, unifiedDiffRows, wrapToWidth } from './text-helpers.ts'
+import type { DiffRow } from './text-helpers.ts'
 import { useTerminalWidth } from './use-terminal.ts'
 
 /** Fraction of the terminal width a tool call line may occupy before its
@@ -614,6 +615,56 @@ export function writeCardRows(
   return rows
 }
 
+/** The lead-in every content row hangs under. It sits OUTSIDE the tint, so a
+ *  changed row's band begins at the line-number gutter instead of running to
+ *  the screen's left edge. */
+const DIFF_CONNECTOR_INDENT = '     '
+
+/** The columns a diff row's text starts at: the connector indent, the
+ *  right-aligned widest line number, its trailing space, and the two-column
+ *  sign (`+ ` / `- ` / `  `).
+ *
+ *  The visible lead is still `DIFF_CONNECTOR_INDENT`: the band eats `digits`
+ *  columns of it and pads them back on the inside, so the numbers stay on the
+ *  same column while the tint starts that much further left. */
+function diffContentColumn(digits: number): number {
+  return DIFF_CONNECTOR_INDENT.length + digits + 1 + 2
+}
+
+/** The digit width of a hunk's line-number gutter: the widest number either
+ *  side reaches. A hunk's numbers are hunk-relative, so this is at worst the
+ *  length of its own line count. */
+function diffGutterDigits(rows: readonly DiffRow[]): number {
+  let max = 1
+  for (const row of rows) max = Math.max(max, row.oldLine ?? 0, row.newLine ?? 0)
+  return String(max).length
+}
+
+/** One hunk's rows in reading order, with its line-number gutter resolved. */
+function diffHunk(rows: readonly DiffRow[]): { rows: readonly DiffRow[]; digits: number } {
+  return { rows, digits: diffGutterDigits(rows) }
+}
+
+/** The physical rows one diff row occupies: its text wraps at what the gutter
+ *  leaves, continuation rows aligning under the content column. */
+function diffRowHeight(row: DiffRow, digits: number, width: number): number {
+  const content = Math.max(1, width - diffContentColumn(digits))
+  return wrapToWidth(row.text === '' ? ' ' : row.text, content).length
+}
+
+/** The rows one diff result card occupies, mirroring DiffCard's layout: one
+ *  path line per file, then the hunk listing under it, plus the summary row
+ *  that opens the card. */
+function diffCardRows(diffs: readonly { path: string; oldText: string | null; newText: string }[], width: number): number {
+  let rows = 1
+  for (const diff of diffs) {
+    rows += 1
+    const hunk = diffHunk(unifiedDiffRows(diff.oldText ?? '', diff.newText))
+    for (const row of hunk.rows) rows += diffRowHeight(row, hunk.digits, width)
+  }
+  return rows
+}
+
 /** The rows one tool call's call line occupies: the wrapped line count. */
 function callLineRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): number {
   return callLineWrap(frame, width).length
@@ -634,9 +685,7 @@ function toolCardRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): n
       // the content rather than a diff against nothing.
       const write = writeCardRows(frame, width, false)
       if (write !== undefined) return write
-      let rows = 0
-      for (const diff of result.diffs) rows += 1 + inlineDiffLines(diff.oldText ?? '', diff.newText).length
-      return rows
+      return diffCardRows(result.diffs, width)
     }
     case 'generic':
       return blockRows(stripOuterCodeFence(contentToText(result.content ?? frame.resultContent ?? [])), width)
@@ -1063,30 +1112,7 @@ function ToolResultView({
       // the content — not as a diff against an absent before-image.
       const write = writeCardOf(frame)
       if (write !== undefined) return <WriteCard write={write} expanded={writeExpanded} />
-      // Flatten the diffs into one row list (path lines and +/- lines) so the
-      // card folds like a terminal output.
-      const rows: { key: string; sign: '+' | '-' | undefined; text: string }[] = []
-      for (const diff of result.diffs) {
-        rows.push({ key: `path:${diff.path}`, sign: undefined, text: diff.path + (diff.oldText === null ? ' (new)' : '') })
-        for (const line of inlineDiffLines(diff.oldText ?? '', diff.newText)) {
-          rows.push({ key: `line:${rows.length}`, sign: line.sign, text: line.text })
-        }
-      }
-      return (
-        <Box flexDirection="column">
-          {rows.map((row, index) => {
-            const prefix = index === 0 ? '  ⎿  ' : '     '
-            return row.sign === undefined
-              ? <Text key={row.key} dimColor>{prefix}{row.text}</Text>
-              : (
-                <Text key={row.key}>
-                  <Text dimColor>{prefix}</Text>
-                  <Text color={row.sign === '+' ? 'green' : 'red'}>{row.sign} {row.text}</Text>
-                </Text>
-              )
-          })}
-        </Box>
-      )
+      return <DiffCard diffs={result.diffs} />
     }
     case 'generic': {
       const text = stripOuterCodeFence(contentToText(result.content ?? frame.resultContent ?? []))
@@ -1150,6 +1176,142 @@ function WriteCard({
         )
       })}
       {hidden > 0 ? <Text dimColor>{'     '}… +{hidden} {hidden === 1 ? 'line' : 'lines'}</Text> : null}
+    </Box>
+  )
+}
+
+/** The palette of a changed row, matching Claude Code's own diff rendering.
+ *
+ *  The band is only a faint tint — near-black on a dark theme — and the code
+ *  text keeps the terminal's ordinary foreground, so a diff never turns into
+ *  a block of white on colour. What carries the side is the *mark*: the line
+ *  number and the `+`/`-` glyph wear the theme's add/delete colour, which is
+ *  how Claude Code makes a changed row read at a glance from the gutter.
+ *
+ *  The terminal's background cannot be queried from here, so the dark set is
+ *  the default; `DSH_DIFF_THEME=light` switches to the light set (pale blue
+ *  and pink bands, dark marks) for a light terminal. */
+interface DiffPalette {
+  readonly addedBackground: string
+  readonly removedBackground: string
+  readonly addedMark: string
+  readonly removedMark: string
+}
+
+const DIFF_PALETTE_DARK: DiffPalette = {
+  addedBackground: '#145c14',
+  removedBackground: '#6b1a1a',
+  addedMark: '#40c057',
+  removedMark: '#fa5252',
+}
+
+const DIFF_PALETTE_LIGHT: DiffPalette = {
+  addedBackground: '#99ccff',
+  removedBackground: '#ffcccc',
+  addedMark: '#248a3d',
+  removedMark: '#cf222e',
+}
+
+function diffPalette(): DiffPalette {
+  return process.env['DSH_DIFF_THEME'] === 'light' ? DIFF_PALETTE_LIGHT : DIFF_PALETTE_DARK
+}
+
+/** A file diff: one `⎿`-led summary row counting what the change did, then
+ *  each hunk under a line-number gutter, common lines shown as context and
+ *  changed rows tinted in their side's colour. A multi-file diff repeats the
+ *  pattern per file, each under its own path row.
+ *
+ *  The numbers are hunk-relative: the presentation layer keeps only each
+ *  hunk's two texts and drops the original offsets, so a hunk from the middle
+ *  of a file counts from 1.
+ *
+ *  The colour discipline is Claude Code's: a changed row's gutter and sign
+ *  take the add/delete mark colour over a faint band, while the code text
+ *  itself stays at the terminal's ordinary foreground — context rows dim only
+ *  their gutter. */
+function DiffCard({ diffs }: {
+  diffs: readonly { path: string; oldText: string | null; newText: string }[]
+}): React.JSX.Element {
+  const width = useTerminalWidth()
+  const palette = diffPalette()
+  const hunks = diffs.map(diff => ({ diff, ...diffHunk(unifiedDiffRows(diff.oldText ?? '', diff.newText)) }))
+  const totals = hunks.reduce(
+    (sum, hunk) => {
+      const { added, removed } = diffRowCounts(hunk.rows)
+      return { added: sum.added + added, removed: sum.removed + removed }
+    },
+    { added: 0, removed: 0 },
+  )
+  const summary: string[] = []
+  if (totals.added > 0) summary.push(`Added ${totals.added} ${totals.added === 1 ? 'line' : 'lines'}`)
+  if (totals.removed > 0) summary.push(`removed ${totals.removed} ${totals.removed === 1 ? 'line' : 'lines'}`)
+  // The `⎿` connector opens the card on its summary row; every content row
+  // below hangs under it. A context row dims its gutter and leaves the code
+  // at the ordinary foreground; a changed row tints the whole row and colours
+  // its gutter and sign.
+  return (
+    <Box flexDirection="column">
+      <Text dimColor>{'  ⎿  '}{summary.length === 0 ? 'No changes' : summary.join(', ')}</Text>
+      {hunks.map(({ diff, rows, digits }) => {
+        // A single-file diff does not repeat its path — the call line already
+        // names it. A multi-file one needs the row to tell the files apart.
+        const showPath = diffs.length > 1
+        const contentWidth = Math.max(1, width - diffContentColumn(digits))
+        // Wrap every row up front so a row's physical lines are known before the
+        // band is drawn.
+        const built = rows.map((row, index) => {
+          const number = String(row.sign === '-' ? row.oldLine ?? 0 : row.newLine ?? row.oldLine ?? 0).padStart(digits)
+          const physical = wrapToWidth(row.text === '' ? ' ' : row.text, contentWidth)
+          const context = row.sign === ' '
+          const band = row.sign === '+' ? palette.addedBackground : row.sign === '-' ? palette.removedBackground : undefined
+          const mark = row.sign === '+' ? palette.addedMark : row.sign === '-' ? palette.removedMark : undefined
+          return { row, index, number, physical, context, band, mark }
+        })
+        // The band is the width the code column itself is allowed: the line
+        // number gutter, the sign column, then the full wrap budget. Every
+        // row reaches the same right edge — a short line is padded to it, a
+        // wrapped line fills it — so the tint reads as one column, not a
+        // ragged per-line highlight.
+        const bandWidth = 2 * digits + 3 + contentWidth
+        return (
+          <Box key={diff.path} flexDirection="column">
+            {showPath ? <Text dimColor>{`     ${diff.path}`}</Text> : null}
+            {built.map(({ row, number, physical, context, band, mark }, index) => (
+              <Box key={index} flexDirection="column">
+                {physical.map((text, rowIndex) => (
+                  // The connector indent sits outside the band, so a tinted
+                  // row starts at the gutter rather than the screen's left
+                  // edge. Inside it, the gutter and sign carry the side's
+                  // colour while the code stays on the terminal's default
+                  // foreground — the row never becomes a painted block.
+                  <Box key={rowIndex} flexDirection="row">
+                    {/* The indent stops one gutter-width short of the
+                        number, so the band starts just left of the digits;
+                        the band pads the difference back inside it, keeping
+                        the number on the same column as the summary row. */}
+                    <Text>{' '.repeat(Math.max(0, DIFF_CONNECTOR_INDENT.length - digits))}</Text>
+                    <Box
+                      width={bandWidth}
+                      {...(band === undefined ? {} : { backgroundColor: band })}
+                    >
+                      <Text>
+                        <Text>{' '.repeat(digits)}</Text>
+                        <Text dimColor={context} {...(mark === undefined ? {} : { color: mark })}>
+                          {rowIndex === 0 ? `${number} ` : ' '.repeat(digits + 1)}
+                        </Text>
+                        <Text {...(mark === undefined ? {} : { color: mark })}>
+                          {rowIndex === 0 ? (row.sign === ' ' ? '  ' : `${row.sign} `) : '  '}
+                        </Text>
+                        <Text>{text}</Text>
+                      </Text>
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            ))}
+          </Box>
+        )
+      })}
     </Box>
   )
 }

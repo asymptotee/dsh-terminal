@@ -129,12 +129,104 @@ export function trimNewline(text: string): string {
   return text.endsWith('\n') ? text.slice(0, -1) : text
 }
 
-/** Minimal old/new line listing; real diff rendering stays a later milestone. */
-export function inlineDiffLines(oldText: string, newText: string): readonly { sign: '+' | '-'; text: string }[] {
+/** One row of a hunk's interleaved line diff. A context row is the same line
+ *  on both sides and carries both numbers; a removed row has only the old
+ *  number, an added row only the new one. */
+export interface DiffRow {
+  readonly sign: ' ' | '+' | '-'
+  /** 1-based line number in the old text; absent on an added row. */
+  readonly oldLine?: number
+  /** 1-based line number in the new text; absent on a removed row. */
+  readonly newLine?: number
+  readonly text: string
+}
+
+/** Above this many grid cells the LCS table is skipped — a hunk that large is
+ *  a rewrite, not an edit, and the plain old-then-new listing reads the same
+ *  while costing nothing. 400 × 500 lines is already far past any real edit. */
+const DIFF_LCS_CELL_LIMIT = 400_000
+
+/**
+ * Interleave one hunk's old and new text as a real line diff.
+ *
+ * The upstream presentation hands the UI each hunk's old and new sides but
+ * drops the original line offsets, so the numbers here are hunk-relative: a
+ * hunk starting at the top of the file shows its true line numbers, one from
+ * the middle counts from 1. Deriving the offsets would need the whole before/
+ * and-after images, which never cross the adapter boundary.
+ *
+ * `edit`'s oldString/newString usually share most of their lines, so the LCS
+ * keeps the unchanged ones as context — a two-line change in a twenty-line
+ * block reads as two changed rows, not a twenty-row delete-then-add. Past
+ * {@link DIFF_LCS_CELL_LIMIT} the table is skipped and the sides list in full.
+ * @param oldText - the hunk's before text.
+ * @param newText - the hunk's after text.
+ * @returns the rows in reading order, sharing common lines.
+ */
+export function unifiedDiffRows(oldText: string, newText: string): readonly DiffRow[] {
+  const before = splitLines(oldText)
+  const after = splitLines(newText)
+  // A hunk with an absent side (a pure add or a pure delete) has nothing to
+  // align against; the one-sided listing is already the diff.
+  if (before.length === 0 || after.length === 0) return sideListing(before, after)
+  if (before.length * after.length > DIFF_LCS_CELL_LIMIT) return sideListing(before, after)
+  // Suffix lengths: lcs[i][j] is the LCS of before[i..] and after[j..], built
+  // one row at a time from the bottom so only two rows are ever resident.
+  const width = after.length + 1
+  const table = new Uint32Array((before.length + 1) * width)
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      table[i * width + j] = before[i] === after[j]
+        ? table[(i + 1) * width + (j + 1)]! + 1
+        : Math.max(table[(i + 1) * width + j]!, table[i * width + (j + 1)]!)
+    }
+  }
+  const rows: DiffRow[] = []
+  let oldLine = 1
+  let newLine = 1
+  let i = 0
+  let j = 0
+  // Forward walk through the table: a match is context, otherwise drop the old
+  // side or take the new side, whichever the table says loses less.
+  while (i < before.length && j < after.length) {
+    if (before[i] === after[j]) {
+      rows.push({ sign: ' ', oldLine, newLine, text: before[i]! })
+      i++
+      j++
+      oldLine++
+      newLine++
+    } else if (table[(i + 1) * width + j]! >= table[i * width + (j + 1)]!) {
+      rows.push({ sign: '-', oldLine, text: before[i]! })
+      i++
+      oldLine++
+    } else {
+      rows.push({ sign: '+', newLine, text: after[j]! })
+      j++
+      newLine++
+    }
+  }
+  for (; i < before.length; i++, oldLine++) rows.push({ sign: '-', oldLine, text: before[i]! })
+  for (; j < after.length; j++, newLine++) rows.push({ sign: '+', newLine, text: after[j]! })
+  return rows
+}
+
+/** The unaligned listing: every old line removed, then every new line added. */
+function sideListing(before: readonly string[], after: readonly string[]): readonly DiffRow[] {
   return [
-    ...splitLines(oldText).map(line => ({ sign: '-' as const, text: line })),
-    ...splitLines(newText).map(line => ({ sign: '+' as const, text: line })),
+    ...before.map((text, index) => ({ sign: '-' as const, oldLine: index + 1, text })),
+    ...after.map((text, index) => ({ sign: '+' as const, newLine: index + 1, text })),
   ]
+}
+
+/** How many lines one hunk adds and removes, from its interleaved rows. */
+export function diffRowCounts(rows: readonly DiffRow[]): { added: number; removed: number } {
+  let added = 0
+  let removed = 0
+  for (const row of rows) {
+    if (row.sign === '+') added += 1
+    else if (row.sign === '-') removed += 1
+  }
+  return { added, removed }
 }
 
 /** Shorten a home-directory path to `~`: `/home/x/repo` -> `~/repo`. */

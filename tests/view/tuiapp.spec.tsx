@@ -1021,7 +1021,7 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     expect(frame).not.toContain('<path>')
   })
 
-  it('renders a long diff card whole', async () => {
+  it('renders a diff card whole, hunk-relative line numbers and all', async () => {
     const frames: Frame[] = [{
       kind: 'tool',
       seq: 13,
@@ -1043,13 +1043,96 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     }]
     const { lastFrame } = renderApp(<TuiApp state={state(frames)} handlers={noopHandlers()} />)
     const frame = lastFrame() ?? ''
-    expect(frame).toContain('a.ts')
-    // The first result line carries the `⎿` connector like every other card.
-    expect(frame).toContain('⎿  a.ts')
-    // Every diff row shows — no expand hint anywhere.
-    expect(frame).toContain('- old 1')
-    expect(frame).toContain('new 5')
+    // The summary counts the hunk, and the single-file path is not repeated.
+    expect(frame).toContain('Added 5 lines, removed 5 lines')
+    expect(frame).not.toContain('⎿  a.ts')
+    // Every row shows, each under its own line number — no expand hint.
+    expect(frame).toMatch(/1 - old 1/)
+    expect(frame).toMatch(/5 \+ new 5/)
     expect(frame).not.toContain('more lines')
+  })
+
+  it('interleaves an edit hunk and bands only the changed rows', async () => {
+    const oldText = ['/*', ' * title', ' *', ' * body', ' */'].join('\n')
+    const newText = ['/*', ' * title', ' *', ' * body', ' *', ' * more', ' */'].join('\n')
+    const frame: Frame = {
+      kind: 'tool',
+      seq: 14,
+      turn: 1,
+      step: 1,
+      callId: 'c9',
+      name: 'edit',
+      args: {},
+      call: { card: 'diff', title: 'Edit b.c', diffs: [{ path: 'b.c', oldText: null, newText: '' }] },
+      result: { card: 'diff', title: 'Edit b.c', diffs: [{ path: 'b.c', oldText, newText }] },
+    }
+    const app = renderApp(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+    await settled(60)
+    const text = app.lastFrame() ?? ''
+    expect(text).toContain('Added 2 lines')
+    expect(text).not.toContain('removed')
+    // Context rows share the two sides, so the comment keeps one row per line
+    // rather than listing both sides out.
+    expect(text).toMatch(/1 {3}\/\*/)
+    expect(text).toMatch(/6 \+ {2}\* more/)
+    // The line following a shared row keeps counting on the new side.
+    expect(text).toMatch(/7 {4}\*\//)
+    // Only the changed rows sit on a band; the context rows do not.
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const raw = renderRaw(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+      // The band starts one gutter-width left of the number, not at the screen's
+      // edge: five indent columns minus the gutter, then the tint.
+      expect(raw).toMatch(/ {4}\u001b\[48;2;20;92;20m[^\n]*\+/)
+      expect(raw).not.toMatch(/\u001b\[48;2;107;26;26m/)
+      expect(raw).not.toMatch(/^\u001b\[48;2;20;92;20m/m)
+      // A context row carries no background at all.
+      const contextRow = raw.split('\n').find(line => line.includes('* title')) ?? ''
+      expect(contextRow).not.toContain('\u001b[48;')
+    } finally {
+      chalk.level = previous
+    }
+  })
+
+  it('bands removed rows red in a replacement hunk', async () => {
+    const oldText = ['keep', 'gone', 'last'].join('\n')
+    const newText = ['keep', 'fresh', 'last'].join('\n')
+    const frame: Frame = {
+      kind: 'tool',
+      seq: 15,
+      turn: 1,
+      step: 1,
+      callId: 'c10',
+      name: 'edit',
+      args: {},
+      call: { card: 'diff', title: 'Edit c.c', diffs: [{ path: 'c.c', oldText: null, newText: '' }] },
+      result: { card: 'diff', title: 'Edit c.c', diffs: [{ path: 'c.c', oldText, newText }] },
+    }
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const raw = renderRaw(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+      // Both bands appear, each with white text, in reading order.
+      // The band is faint and the gutter carries the side's colour; the code text
+// itself keeps the terminal's foreground.
+      expect(raw).toMatch(/ {4}\u001b\[48;2;107;26;26m[^\n]*gone/)
+      expect(raw).toMatch(/ {4}\u001b\[48;2;20;92;20m[^\n]*fresh/)
+      expect(raw).not.toContain('\u001b[38;2;255;255;255m')
+      // The band is the code column's full wrap budget, so every changed row
+      // reaches the same right edge — a short line is padded to it rather than
+      // ending where its own text does.
+      const banded = raw.split('\n')
+        .filter(line => line.includes('gone') || line.includes('fresh'))
+        .map(line => stringWidth(line.replace(/\u001b\[[0-9;]*m/g, '')))
+      expect(banded).toHaveLength(2)
+      expect(banded[0]).toBe(banded[1])
+      // The shared rows keep the default foreground.
+      const keepRow = raw.split('\n').find(line => line.includes('keep')) ?? ''
+      expect(keepRow).not.toContain('\u001b[48;')
+    } finally {
+      chalk.level = previous
+    }
   })
 
   it('renders a long read card whole', async () => {
