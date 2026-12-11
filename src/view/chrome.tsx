@@ -584,15 +584,45 @@ export function PendingUserEchoes({ items }: { items: readonly PendingUserEcho[]
 const PLAN_MAX_TODOS = 10
 
 /** The standing todo plan as a checklist panel above the stream; the tail
- *  (most recent) todos win when the list exceeds the cap. */
-export function PlanPanel({ todos }: { todos: FrameState['plan'] & object }): React.JSX.Element {
-  const hidden = Math.max(0, todos.length - PLAN_MAX_TODOS)
-  const visible = todos.slice(-PLAN_MAX_TODOS)
+ *  (most recent) todos win when the list exceeds the cap.
+ *
+ *  Collapsed — the default — the panel shows only the work that is still
+ *  open and closes with a dim `… N completed` count, so a long finished list
+ *  never crowds the transcript. A click on the panel reveals every item in
+ *  its original order; a second click folds it back. */
+export function PlanPanel({
+  todos,
+  expanded,
+  panelRef,
+}: {
+  todos: FrameState['plan'] & object
+  /** The click opened the panel: every item shows, finished ones included. */
+  expanded: boolean
+  /** Registers the panel's element so the renderer can hit-test a click
+   *  against its measured rows. */
+  panelRef?: ((el: unknown) => void) | undefined
+}): React.JSX.Element {
+  const completed = todos.filter(todo => todo.status === 'completed').length
+  // Collapsed, the finished items leave the list and the hint row counts
+  // them. A plan with nothing finished has nothing to hide, so the list is
+  // the same in either state (and the renderer makes it a no-op target).
+  const shown = expanded || completed === 0
+    ? todos
+    : todos.filter(todo => todo.status !== 'completed')
+  const hidden = Math.max(0, shown.length - PLAN_MAX_TODOS)
+  const visible = shown.slice(-PLAN_MAX_TODOS)
   return (
     // The two-column lead puts the Todos header on the panels' shared header
     // column (Teammates / Tasks / Workflow / Goal).
-    <Box flexDirection="column" marginBottom={1} paddingLeft={2}>
-      <Text>Todos · {todos.length}</Text>
+    <Box ref={panelRef} flexDirection="column" marginBottom={1} paddingLeft={2}>
+      {/* The header reads like its siblings' — `Agent Team · N members`,
+          `Agent Team · N tasks` — with the label in the shared light blue and
+          the count dim. It counts the plan's total in either state: a census,
+          not a viewport of the list below it. */}
+      <Text>
+        <Text color="#a5d8ff">Todos</Text>
+        <Text dimColor> · {todos.length} {todos.length === 1 ? 'item' : 'items'}</Text>
+      </Text>
       {hidden > 0 ? <Text dimColor>⎿  … {hidden} earlier</Text> : null}
       {visible.map((todo, index) => {
         const mark = todo.status === 'completed'
@@ -605,13 +635,23 @@ export function PlanPanel({ todos }: { todos: FrameState['plan'] & object }): Re
         // (the panel's padding supplies the indent); continuations align
         // under its text (`⎿  ` is three display columns). The connector is
         // dim like every other connector in the project; dim is scoped to
-        // its own Text so it does not mute the colored status markers, and
-        // the content text takes its own dim wrapper.
+        // its own Text so it does not mute the colored status markers. The
+        // item's own text reads at the transcript body's foreground — the
+        // list is content, not chrome, and a dim line of text is work to read.
         const prefix = index === 0 && hidden === 0 ? '⎿  ' : '   '
-        return <Text key={index}><Text dimColor>{prefix}</Text>{mark} <Text dimColor>{todo.content}</Text></Text>
+        return <Text key={index}><Text dimColor>{prefix}</Text>{mark} <Text>{todo.content}</Text></Text>
       })}
+      {!expanded && completed > 0
+        ? <Text dimColor>{`     … ${completed} completed`}</Text>
+        : null}
     </Box>
   )
+}
+
+/** Whether a click on the plan panel would reveal anything: with no finished
+ *  item the collapsed and expanded lists are identical. */
+export function planPanelIsExpandable(todos: readonly { status: string }[] | undefined): boolean {
+  return todos !== undefined && todos.some(todo => todo.status === 'completed')
 }
 
 /** The goal's state as a plain predicate — `goal is ongoing` — one clause for

@@ -43,6 +43,7 @@ import {
   HeartbeatLine,
   PendingUserEchoes,
   PlanPanel,
+  planPanelIsExpandable,
   PlanReviewPanel,
   planReviewOf,
   QuestionPanel,
@@ -704,6 +705,10 @@ export function TuiApp({
   // runs past the preview line count is a target — a short write has nothing
   // to reveal, so clicking it must not swallow the gesture.
   const [writeExpanded, setWriteExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  // The standing todo panel, opened by a click on it: collapsed it hides the
+  // finished items, expanded it shows them all. Keyed per transcript view so
+  // the main session's and an opened child's toggles stay independent.
+  const [todosExpanded, setTodosExpanded] = useState<ReadonlySet<string>>(() => new Set())
   // The collapsible row the pointer rests on — a settled thinking header or a
   // shell run's count row: it drops its dim until the pointer leaves.
   // Identity-stable updates — motion reports arrive in floods and only an
@@ -728,6 +733,10 @@ export function TuiApp({
   // keyed by the row they live in.
   const blockEls = useRef(new Map<string, any>())
   const blockHeights = useRef(new Map<string, number>())
+  // The todo panel's element, measured so a click can be hit-tested against
+  // its rows. It lives outside the scroll window and is never virtualised, so
+  // one element is enough — no per-view map.
+  const todoPanelRef = useRef<any>(null)
   const frameElCallbacks = useRef(new Map<string, (el: any) => void>())
   const blockElCallbacks = useRef(new Map<string, (el: any) => void>())
   const stableRef = (
@@ -795,6 +804,24 @@ export function TuiApp({
   }
   const handleTranscriptClick = (position: ClickPosition): void => {
     pointerPosition.current = position
+    // The todo panel sits in the chrome band below the window, outside every
+    // transcript hit-test: a click on its measured rows toggles the finished
+    // items in or out and goes no further.
+    const todoPanel = todoPanelRef.current
+    if (todoPanel !== null && activePlan !== undefined && planPanelIsExpandable(activePlan)) {
+      const box = measureElement(todoPanel)
+      // Both are top-down screen rows: the click is 1-based, the layout 0-based.
+      if (position.y - 1 >= box.y && position.y - 1 < box.y + box.height) {
+        const scoped = `todos:${transcriptKey}`
+        setTodosExpanded(current => {
+          const next = new Set(current)
+          if (next.has(scoped)) next.delete(scoped)
+          else next.add(scoped)
+          return next
+        })
+        return
+      }
+    }
     // While the pill is up it owns its band: it is painted over whatever
     // transcript row lies underneath (a thinking header included), so the
     // click must not fall through. The hit region is the centered label plus
@@ -1099,8 +1126,17 @@ export function TuiApp({
           ? <Text color="red" key="notice">{view.overlay.text}</Text>
           : null}
         {/* The standing plan leads the pinned chrome; it follows the active
-            transcript (main session or opened child). */}
-        {activePlan !== undefined ? <PlanPanel todos={activePlan} /> : null}
+            transcript (main session or opened child). Collapsed it hides the
+            finished items; a click on it reveals them. */}
+        {activePlan !== undefined
+          ? (
+            <PlanPanel
+              todos={activePlan}
+              expanded={todosExpanded.has(`todos:${transcriptKey}`)}
+              panelRef={(el) => { todoPanelRef.current = el }}
+            />
+          )
+          : null}
         {/* The step heartbeat hugs the input bar — the eye's progress
             checkpoint while a long plan board stands above: shown throughout
             a step (its tool executions included) while no overlay waits on

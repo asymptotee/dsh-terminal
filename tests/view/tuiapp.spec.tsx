@@ -891,12 +891,63 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     expect(rows.find(row => row.includes('task two'))?.startsWith('     ◻')).toBe(true)
     // The header is the label plus the item count, matching the sibling
     // panels' `Header · N` format; it carries no status dot.
-    expect(frame).toContain('Todos · 2')
+    expect(frame).toContain('Todos · 2 items')
     expect(frame).not.toContain('● Todo')
     // The panel is pinned directly above the input bar: below the stream's
     // welcome block, above the `❯` input marker.
-    expect(frame.indexOf('DeepSeek Harness — Terminal')).toBeLessThan(frame.indexOf('Todos · 2'))
-    expect(frame.indexOf('Todos · 2')).toBeLessThan(frame.indexOf('❯'))
+    expect(frame.indexOf('DeepSeek Harness — Terminal')).toBeLessThan(frame.indexOf('Todos · 2 items'))
+    expect(frame.indexOf('Todos · 2 items')).toBeLessThan(frame.indexOf('❯'))
+  })
+
+  it('hides finished todos and reveals them on a click', async () => {
+    const plan = [
+      { content: 'plan the work', status: 'completed' as const },
+      { content: 'scaffold files', status: 'completed' as const },
+      { content: 'write the parser', status: 'in_progress' as const },
+      { content: 'add tests', status: 'pending' as const },
+    ]
+    const app = renderApp(<TuiApp state={state([], plan)} handlers={noopHandlers()} viewportRows={24} />)
+    await settled(80)
+    let text = app.lastFrame() ?? ''
+    // Collapsed: the open items alone, closing with a dim count of what the
+    // panel held back. The header keeps the plan's total in either state.
+    expect(text).toContain('Todos · 4 items')
+    expect(text).toContain('write the parser')
+    expect(text).toContain('add tests')
+    expect(text).not.toContain('plan the work')
+    expect(text).toContain('… 2 completed')
+    // A click on any of its rows shows the whole plan in its own order.
+    const row = text.split('\n').findIndex(line => line.includes('write the parser'))
+    app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+    await settled(100)
+    text = app.lastFrame() ?? ''
+    expect(text).toContain('plan the work')
+    expect(text).toContain('scaffold files')
+    expect(text).not.toContain('… 2 completed')
+    expect(text.indexOf('plan the work')).toBeLessThan(text.indexOf('write the parser'))
+    // A second click folds it back.
+    const expandedRow = text.split('\n').findIndex(line => line.includes('plan the work'))
+    app.stdin.write(`\x1b[<0;3;${expandedRow + 1}M`)
+    await settled(100)
+    text = app.lastFrame() ?? ''
+    expect(text).not.toContain('plan the work')
+    expect(text).toContain('… 2 completed')
+  })
+
+  it('leaves a plan with nothing finished inert to a click', async () => {
+    const plan = [
+      { content: 'one', status: 'in_progress' as const },
+      { content: 'two', status: 'pending' as const },
+    ]
+    const app = renderApp(<TuiApp state={state([], plan)} handlers={noopHandlers()} viewportRows={24} />)
+    await settled(80)
+    const before = app.lastFrame() ?? ''
+    expect(before).not.toContain('completed')
+    const row = before.split('\n').findIndex(line => line.includes('Todos ·'))
+    app.stdin.write(`\x1b[<0;3;${row + 1}M`)
+    await settled(100)
+    // Nothing was hidden, so there is nothing the toggle could change.
+    expect(app.lastFrame()).toBe(before)
   })
 
   it('renders the user-interruption marker after the interrupted turn', () => {
@@ -929,7 +980,7 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     }
     const { lastFrame } = renderApp(<TuiApp state={thinking} handlers={noopHandlers()} />)
     const frame = lastFrame() ?? ''
-    expect(frame.indexOf('Todos · 1')).toBeLessThan(frame.indexOf('Working…'))
+    expect(frame.indexOf('Todos · 1 item')).toBeLessThan(frame.indexOf('Working…'))
     // A step covers the model call and its tool executions: the heartbeat
     // stays up — and keeps its single label — while a tool runs.
     const busy: FrameState = { ...thinking, pendingTools: new Map([['c1', 0]]) }
