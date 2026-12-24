@@ -25,7 +25,7 @@ export const READ_ONLY_CHILD_NOTE = '当前子代理不接受新消息'
 export const MAIN_INPUT_PLACEHOLDER = 'Ask DSH to do anything'
 
 /** Rows the slash completion menu shows before windowing around the selection. */
-const MENU_MAX_ROWS = 8
+const MENU_MAX_ROWS = 10
 
 /** Gap between the padded name column and the aligned descriptions. */
 const MENU_DESCRIPTION_GAP = 3
@@ -371,8 +371,11 @@ export function InputBar({
     if (matches.length > 0 && !menuHiddenRef.current) {
       if (key.escape) { setMenuHidden(true); return }
       const selected = selectedMatch(matches, menuNameRef.current)
-      if (key.upArrow) { setMenuName(matches[Math.max(0, selected - 1)]?.name); return }
-      if (key.downArrow) { setMenuName(matches[Math.min(matches.length - 1, selected + 1)]?.name); return }
+      if (key.upArrow || key.downArrow) {
+        const step = key.upArrow ? -1 : 1
+        setMenuName(matches[(selected + step + matches.length) % matches.length]?.name)
+        return
+      }
       if (key.tab) {
         const pick = matches[selected]
         if (pick !== undefined) setBuffer({ value: `/${pick.name} `, cursor: pick.name.length + 2 })
@@ -815,8 +818,6 @@ function CommandMenu({
     ? 0
     : Math.min(Math.max(0, selected - Math.floor(MENU_MAX_ROWS / 2)), items.length - MENU_MAX_ROWS)
   const visible = items.slice(start, start + MENU_MAX_ROWS)
-  const hiddenBefore = start
-  const hiddenAfter = items.length - start - visible.length
   // Descriptions align in one column: every label pads to the widest label in
   // the full match list (not just the visible window, so scrolling never
   // shifts the column), then the fixed gap follows.
@@ -829,7 +830,7 @@ function CommandMenu({
   // The overlay's negative `top` is its own row count: the bottom edge lands
   // on the input box's top rule and the rows stack upward out of flow — two
   // extra rows for the clear row and the light-blue cap rule above the menu.
-  const rowCount = visible.length + (hiddenBefore > 0 ? 1 : 0) + (hiddenAfter > 0 ? 1 : 0) + 2
+  const rowCount = visible.length + 2
   return (
     <Box position="absolute" top={-rowCount} left={0} right={0} flexDirection="column">
       {/* One erased row hides the transcript line the overlay would otherwise
@@ -837,7 +838,6 @@ function CommandMenu({
           the cells underneath are overwritten clean). */}
       <Text>{' '.repeat(width)}</Text>
       <Text color="#a5d8ff">{'─'.repeat(width)}</Text>
-      {hiddenBefore > 0 ? <Text dimColor>{padToWidth(`  … ${hiddenBefore} more`, width)}</Text> : null}
       {visible.map((item, index) => {
         const isSelected = start + index === selected
         const label = padToWidth(truncateToWidth(commandLabel(item), nameCol), nameCol)
@@ -855,7 +855,6 @@ function CommandMenu({
           </Text>
         )
       })}
-      {hiddenAfter > 0 ? <Text dimColor>{padToWidth(`  … ${hiddenAfter} more`, width)}</Text> : null}
     </Box>
   )
 }

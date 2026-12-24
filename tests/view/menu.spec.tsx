@@ -118,6 +118,38 @@ describe('slash command completion menu', () => {
     expect(lastFrame() ?? '').toContain('❯ /effort █')
   })
 
+  it('scrolls the ten-row menu without overflow hints and wraps at both ends', async () => {
+    const handlers = spyHandlers()
+    const commands = Array.from({ length: 12 }, (_, i) => ({ name: `entry-${String(i + 1).padStart(2, '0')}` }))
+    const { lastFrame, stdin } = renderApp(<TuiApp state={state(overflowingFrames())} handlers={handlers} view={{ commands }} />)
+    const expectWindow = (first: number) => {
+      const frame = lastFrame()
+      expect(frame).not.toMatch(/… \d+ more/)
+      expect(frame.match(/\/entry-\d\d/g)).toEqual(commands.slice(first, first + 10).map(item => `/${item.name}`))
+    }
+    stdin.write('/')
+    await settled()
+    expectWindow(0)
+    for (let i = 0; i < 6; i++) stdin.write('\x1b[B')
+    await settled()
+    expectWindow(1)
+    for (let i = 0; i < 6; i++) stdin.write('\x1b[B')
+    await settled()
+    expectWindow(0)
+    stdin.write('\r')
+    await settled()
+    expect(handlers.onCommit).toHaveBeenLastCalledWith('/entry-01')
+
+    stdin.write('/')
+    await settled()
+    stdin.write('\x1b[A')
+    await settled()
+    expectWindow(2)
+    stdin.write('\r')
+    await settled()
+    expect(handlers.onCommit).toHaveBeenLastCalledWith('/entry-12')
+  })
+
   it('completes to the command name plus a space on Tab and closes the menu', async () => {
     const { lastFrame, stdin } = renderApp(<TuiApp state={state([])} handlers={spyHandlers()} view={commandView} />)
     stdin.write('/per')
