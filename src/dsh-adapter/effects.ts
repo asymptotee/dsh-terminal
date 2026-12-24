@@ -52,4 +52,9 @@ import type {} from '@deepseek-ai/dsh-jobs'
 // needed — only the waterfall event type.
 import type {} from '@deepseek-ai/dsh-user-questions/types'
 
-export {}
+// The optional skill service emits this event when its catalog is invalidated.
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'skills/change'(): void
+  }
+}

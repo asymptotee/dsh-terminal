@@ -43,6 +43,10 @@ export interface Script {
   sessionProjections?: unknown
   /** Registered before the driver reads the background-jobs registry. */
   jobs?: unknown
+  /** Registered before the driver loads the skill catalog. */
+  skills?: unknown
+  /** Registered before the driver reads the session's working directory. */
+  workingDirectory?: { get(session: Session): string }
   /** Append a pre-existing turn before the driver attaches its live fold. */
   seed?(session: Session): void
   /** Append one owned turn; `turn` increments per submitted line. */
@@ -192,6 +196,8 @@ export async function bench(script: Script): Promise<BenchHandle> {
   if (script.permissionPresets !== undefined) ctx.provide('permissionPresets', script.permissionPresets as never)
   if (script.subagents !== undefined) ctx.provide('subagents', script.subagents as never)
   if (script.jobs !== undefined) ctx.provide('jobs', script.jobs as never)
+  if (script.skills !== undefined) ctx.provide('skills', script.skills as never)
+  if (script.workingDirectory !== undefined) ctx.provide('workingDirectory', script.workingDirectory as never)
   const states: FrameState[] = []
   const views: (RenderView | undefined)[] = []
   const order: string[] = []

@@ -528,11 +528,15 @@ function blockRows(text: string, width: number): number {
 
 /** The invocation a call line shows. A diff call names its files; a whole-file
  *  write names the path alone, because the card under it already states that
- *  the file was written in full — the `(new)` marker would repeat that. */
+ *  the file was written in full — the `(new)` marker would repeat that. A
+ *  `skill` call names just the skill: its card states the load, and the
+ *  `Load skill ` prefix would restate the label beside it. */
 function callInvocationTitle(frame: Extract<Frame, { kind: 'tool' }>): string {
   const label = toolLabel(frame.name)
   if (frame.call.card !== 'diff') {
-    return frame.call.title.startsWith(`${label} `) ? frame.call.title.slice(label.length + 1) : frame.call.title
+    const title = frame.call.title.startsWith(`${label} `) ? frame.call.title.slice(label.length + 1) : frame.call.title
+    if (frame.name === 'skill' && title.startsWith('Load skill ')) return title.slice('Load skill '.length)
+    return title
   }
   const wholeFile = frame.name === 'write'
   return frame.call.diffs
@@ -615,10 +619,60 @@ export function writeCardRows(
   return rows
 }
 
-/** The lead-in every content row hangs under. It sits OUTSIDE the tint, so a
- *  changed row's band begins at the line-number gutter instead of running to
- *  the screen's left edge. */
-const DIFF_CONNECTOR_INDENT = '     '
+/** The lead-in every card body row hangs under — the `⎿` summary row and its
+ *  continuation rows alike. */
+const CARD_BODY_INDENT = '     '
+
+/** The `⎿` connector the summary row carries; it is the same five columns the
+ *  body continues under, so the two align. */
+const CARD_CONNECTOR = '  ⎿  '
+
+/** The diff card's connector indent. It sits OUTSIDE the tint, so a changed
+ *  row's band begins at the line-number gutter instead of running to the
+ *  screen's left edge. */
+const DIFF_CONNECTOR_INDENT = CARD_BODY_INDENT
+
+/** A loaded skill's card payload: the catalog name and the instructions body.
+ *  The `<skill_content>` wrapper is the model-facing protocol frame — a reader
+ *  wants to know which skill was loaded, and the instructions themselves are
+ *  read by the model, not scrolled through in the transcript. */
+export interface SkillCardPayload {
+  readonly name: string
+}
+
+/** The `<skill_content>` envelope and the name attribute it carries.
+ *  `renderSkillContent` is the only producer of this shape (the model-facing
+ *  tool result and a user `/name` invocation alike). */
+const SKILL_CONTENT_TAG = /<skill_content\b([^>]*)>/
+const SKILL_NAME_ATTRIBUTE = /\bname="([^"]*)"/
+
+/** Undo the attribute escaping `escapeAttr` applies upstream (`&`, `"`, `<`). */
+function unescapeSkillAttribute(value: string): string {
+  return value.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&amp;', '&')
+}
+
+/** The skill a call loaded, or undefined when the result is any other shape —
+ *  a failed call, a tool named `skill` whose body is not the envelope, or a
+ *  result with no text at all. Those fall back to the raw block. */
+export function skillCardOf(frame: Extract<Frame, { kind: 'tool' }>): SkillCardPayload | undefined {
+  if (frame.name !== 'skill' || frame.isError === true) return undefined
+  const text = stripOuterCodeFence(contentToText(frame.resultContent ?? []))
+  const envelope = SKILL_CONTENT_TAG.exec(text)
+  if (envelope === null) return undefined
+  const name = SKILL_NAME_ATTRIBUTE.exec(envelope[1] ?? '')
+  if (name === null || name[1] === '') return undefined
+  return { name: unescapeSkillAttribute(name[1]!) }
+}
+
+/** The one-line account the card's `⎿` row carries. */
+function skillSummaryLine(skill: SkillCardPayload): string {
+  return `Loaded skill "${skill.name}"`
+}
+
+/** The rows a skill card occupies: its one summary row, wrapped at the width. */
+function skillCardRows(skill: SkillCardPayload, width: number): number {
+  return wrapToWidth(`${CARD_CONNECTOR}${skillSummaryLine(skill)}`, Math.max(1, width)).length
+}
 
 /** The columns a diff row's text starts at: the connector indent, the
  *  right-aligned widest line number, its trailing space, and the two-column
@@ -675,6 +729,11 @@ function callLineRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): n
  *  caller falls back to measuring after the fact. */
 function toolCardRows(frame: Extract<Frame, { kind: 'tool' }>, width: number): number | undefined {
   if (frame.result === undefined && frame.resultContent === undefined) return 0
+  // A skill card replaces the raw envelope with its one summary row. Episodes
+  // never absorb `skill`, so this mirror only sees it if a future grouping
+  // does; it keeps the fallback honest either way.
+  const skill = skillCardOf(frame)
+  if (skill !== undefined) return skillCardRows(skill, width)
   const result = frame.result
   if (result === undefined) return blockRows(stripOuterCodeFence(contentToText(frame.resultContent ?? [])), width)
   switch (result.card) {
@@ -1052,17 +1111,7 @@ export function shellInvocation(frame: Extract<Frame, { kind: 'tool' }>): string
  *  wait_agent call is still open), then the tool name in the default
  *  foreground. */
 function ToolCallView({ frame, awaitingApproval }: { frame: Extract<Frame, { kind: 'tool' }>; awaitingApproval: boolean }): React.JSX.Element {
-  const call = frame.call
   const label = toolLabel(frame.name)
-  const full = call.card === 'diff'
-    ? call.diffs.map(diff => `${diff.path}${diff.oldText === null ? ' (new)' : ''}`).join(', ')
-    // Generic titles often start with the tool name (`Read /tmp/test.txt`);
-    // strip it so the label on the left is not repeated.
-    : call.title.startsWith(`${label} `) ? call.title.slice(label.length + 1) : call.title
-  // Every invocation is one logical line: a multiline script (handed to bash)
-  // folds its newlines into `; ` first — shell one-liner reading, the same
-  // fold the panel activity uses — then the width clamp applies uniformly.
-  const folded = foldInvocationLine(full)
   // The long-running calls — a bash execution, or a wait_agent block on the
   // team — blink their dot dim while still open, distinct from a settled
   // call's green dot and an approval wait's static dim dot.
@@ -1097,6 +1146,10 @@ function ToolResultView({
   /** This frame's write card was clicked open: it shows the whole file. */
   writeExpanded: boolean
 }): React.JSX.Element {
+  // A loaded skill's envelope is the model-facing protocol frame; the card
+  // reads the payload out of it rather than printing the XML.
+  const skill = skillCardOf(frame)
+  if (skill !== undefined) return <SkillCard skill={skill} />
   const result = frame.result
   if (result === undefined) {
     const text = stripOuterCodeFence(contentToText(frame.resultContent ?? []))
@@ -1134,6 +1187,14 @@ function ToolResultView({
       return text === '' ? <></> : <IndentedBlock text={trimNewline(text)} {...(frame.isError ? { error: true } : {})} />
     }
   }
+}
+
+/** A loaded skill's card: one dim `⎿` row naming the skill. The instructions
+ *  themselves are the model's reading, not the transcript's — a page of prose
+ *  spilled under every load would bury the work the call was made for, so the
+ *  card states the load and nothing more. */
+function SkillCard({ skill }: { skill: SkillCardPayload }): React.JSX.Element {
+  return <Text dimColor>{CARD_CONNECTOR}{skillSummaryLine(skill)}</Text>
 }
 
 /** A whole-file write's card: one `⎿` row stating what was written, then the

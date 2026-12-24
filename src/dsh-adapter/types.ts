@@ -11,6 +11,7 @@ export type { AssistantStreamRecord, ContentBlock, MessageSource, ReasoningEffor
 export type { SessionEvent } from '@deepseek-ai/dsh-session'
 export type { TodoItem } from '@deepseek-ai/dsh-tool-todo'
 export type { ToolCallView, ToolResult, ToolResultView } from '@deepseek-ai/dsh-tools'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 export type { Agent, AgentSetup, AssistantStreamFrame, ModelSelection } from '@deepseek-ai/dsh-agent'
 export type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 export type { CommandDescriptor, default as CommandRuntime } from '@deepseek-ai/dsh-commands'
@@ -22,6 +23,18 @@ export type { CommandDescriptor, default as CommandRuntime } from '@deepseek-ai/
 export type { GoalProjectionState } from '@deepseek-ai/dsh-goal/types'
 import type { TeamMemberSnapshot, TeamTaskSnapshot } from '@deepseek-ai/dsh-experimental-agent-team'
 export type { TeamMemberSnapshot, TeamTaskSnapshot }
+
+/** Read-only catalog surface of the optional host skill service, with no runtime import. */
+export interface SkillCatalogService {
+  snapshot(options: { cwd: string; scope: Agent; signal: AbortSignal }): Promise<{
+    readonly complete: boolean
+    readonly skills: readonly {
+      readonly name: string
+      readonly description: string
+      readonly invocation: { readonly userInvocable: boolean }
+    }[]
+  }>
+}
 
 /** The structural face of the `agentTeam` session projection the team panel reads. */
 export interface AgentTeamProjectionState {

@@ -48,6 +48,50 @@ describe('slash command completion menu', () => {
     expect(frame).not.toContain('/status')
   })
 
+  it('shows a separate skill column and completes skill names without submitting on Tab', async () => {
+    const handlers = spyHandlers()
+    const view: RenderView = { commands: [
+      { name: 'model', description: 'Switch model' },
+      { name: 'repo-triage', description: 'Survey the repository', tag: 'skill' },
+    ] }
+    const { stdin, lastFrame } = renderApp(<TuiApp state={state([])} handlers={handlers} view={view} />)
+    stdin.write('/')
+    await settled()
+    const rows = lastFrame().split('\n')
+    const command = rows.find(row => row.includes('Switch model')) ?? ''
+    const skill = rows.find(row => row.includes('Survey the repository')) ?? ''
+    expect(skill).toMatch(/\/repo-triage\s+skill\s+Survey the repository/)
+    expect(command).not.toContain('skill')
+    expect(command.indexOf('Switch model')).toBe(skill.indexOf('Survey the repository'))
+    stdin.write('repo')
+    await settled()
+    expect(lastFrame()).not.toContain('Switch model')
+    stdin.write('\t')
+    await settled()
+    expect(lastFrame()).toContain('❯ /repo-triage █')
+    expect(handlers.onCommit).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected skill when an asynchronous refresh inserts another row before it', async () => {
+    const handlers = spyHandlers()
+    const commands = [
+      { name: 'model' },
+      { name: 'repo-triage', tag: 'skill' as const },
+    ]
+    const frames = state([])
+    const { stdin, rerender, lastFrame } = renderApp(<TuiApp state={frames} handlers={handlers} view={{ commands }} />)
+    stdin.write('/')
+    await settled()
+    stdin.write('\x1b[B')
+    await settled()
+    rerender(<TuiApp state={frames} handlers={handlers} view={{ commands: [commands[0]!, { name: 'commit-notes', tag: 'skill' }, commands[1]!] }} />)
+    await settled()
+    expect(lastFrame()).toContain('/commit-notes')
+    stdin.write('\r')
+    await settled()
+    expect(handlers.onCommit).toHaveBeenCalledWith('/repo-triage')
+  })
+
   // Rows differ only by color and renderApp strips ANSI codes, so selection is
   // asserted behaviorally: Tab completes whichever row is selected.
   it('moves the selection down with the arrow keys', async () => {

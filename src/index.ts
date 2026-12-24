@@ -15,7 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { AgentSetup, AgentTeamProjectionState, ApprovalOutcome, AssistantStreamFrame, CommandDescriptor, CommandRuntime, Context, GoalProjectionState, ModelSelection, SessionEvent } from './dsh-adapter/types.ts'
+import type { AgentSetup, AgentTeamProjectionState, ApprovalOutcome, AssistantStreamFrame, CommandDescriptor, CommandRuntime, Context, GoalProjectionState, ModelSelection, SessionEvent, SkillCatalogService } from './dsh-adapter/types.ts'
 import { createUserMessage, installModelSelection, SessionId, z } from './dsh-adapter/services.ts'
 import './dsh-adapter/effects.ts'
 import { createFrameState, foldAssistantStreamChunk, foldEvent, readableFailureMessage } from './fold/frames.ts'
@@ -449,6 +449,10 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     }
     | undefined
   const childPromptSignal = new AbortController().signal
+  const skills = ctx.get('skills') as SkillCatalogService | undefined
+  const skillCwd = (): string => workingDirectory?.get(agent.session) ?? agent.session.header.cwd ?? projectDir
+  let skillCandidates: readonly CommandInfo[] = []
+  let skillCatalogCwd: string | undefined
   let view: RenderView = {
     status: {
       model: selection.model,
@@ -1117,21 +1121,21 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     return { runs, memberCount }
   }
 
-  // The input bar's slash menu: the registry's discovery descriptors mapped to
-  // the renderer's CommandInfo shape. Recomputed per render so commands
-  // registered after startup (late plugins) show up; list() is a small sorted
-  // snapshot, cheap even at the panel tick's per-second cadence.
+  // Read skill candidates from the cached catalog; registered commands are
+  // still read synchronously on each render.
   const commandInfos = (): readonly CommandInfo[] => {
     const registry: CommandRuntime | undefined = ctx.get('commands')
-    // Test harnesses may provide a partial commands fake (execute only).
-    if (registry === undefined || typeof registry.list !== 'function') return []
-    const descriptors: readonly CommandDescriptor[] | undefined = registry.list(agent)
-    if (descriptors === undefined) return []
-    return descriptors.map((descriptor): CommandInfo => ({
-      name: descriptor.name,
-      ...(descriptor.description === '' ? {} : { description: descriptor.description }),
-      ...(descriptor.input?.hint === undefined ? {} : { hint: descriptor.input.hint }),
-    }))
+    const descriptors: readonly CommandDescriptor[] = registry?.list?.(agent) ?? []
+    const candidates = skillCatalogCwd === skillCwd() ? skillCandidates : []
+    const skillNames = new Set(candidates.map(candidate => candidate.name))
+    return [
+      ...descriptors.filter(descriptor => !skillNames.has(descriptor.name)).map((descriptor): CommandInfo => ({
+        name: descriptor.name,
+        ...(descriptor.description === '' ? {} : { description: descriptor.description }),
+        ...(descriptor.input?.hint === undefined ? {} : { hint: descriptor.input.hint }),
+      })),
+      ...candidates,
+    ]
   }
   /** The base view plus the panel slice computed from the live roster. */
   function withPanel(base: RenderView): RenderView {
@@ -1201,6 +1205,37 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       streamRenderPending = false
       renderer.render(state, withPanel(view))
     }, STREAM_RENDER_INTERVAL_MS)
+  }
+  const commandAbort = new AbortController()
+  const commandSignal = commandAbort.signal
+  const skillLookup = (cwd: string) => ({ cwd, scope: agent, signal: commandSignal })
+  let skillRefreshRevision = 0
+  let skillRefreshRunning = false
+  const refreshSkillCatalog = (): void => {
+    if (skills === undefined || commandSignal.aborted) return
+    skillRefreshRevision++
+    if (skillRefreshRunning) return
+    skillRefreshRunning = true
+    void (async () => {
+      try {
+        let revision: number
+        do {
+          revision = skillRefreshRevision
+          const cwd = skillCwd()
+          const catalog = await skills.snapshot(skillLookup(cwd)).catch(() => undefined)
+          if (commandSignal.aborted) return
+          // If the catalog changed during the lookup, discard the stale result
+          // and retry. Failed or incomplete lookups keep the last complete result.
+          if (revision !== skillRefreshRevision || cwd !== skillCwd() || !catalog?.complete) continue
+          skillCatalogCwd = cwd
+          skillCandidates = catalog.skills.filter(skill => skill.invocation.userInvocable)
+            .map(skill => ({ name: skill.name, description: skill.description, tag: 'skill' }))
+          scheduleRender(true)
+        } while (!commandSignal.aborted && revision !== skillRefreshRevision)
+      } finally {
+        skillRefreshRunning = false
+      }
+    })()
   }
   const adopt = (next: FrameState, immediate: boolean): void => {
     state = next
@@ -1540,7 +1575,14 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     if ((event.type as string).startsWith('team/')) refreshTeam()
     // A committed working-directory change moves the session's effective
     // directory, so the status bar re-reads it before the render below.
-    if ((event.type as string) === 'working-directory/change') refreshWorkingDirectory()
+    if ((event.type as string) === 'working-directory/change') {
+      refreshWorkingDirectory()
+      if (skillCatalogCwd !== skillCwd()) {
+        skillCatalogCwd = undefined
+        skillCandidates = []
+      }
+      refreshSkillCatalog()
+    }
     // A title lands from `/rename` (a pinned user title) or from the provider
     // after the first prompt; the rule picks it up before this render.
     if ((event.type as string) === 'session/title') refreshTitleLabel()
@@ -1745,12 +1787,8 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     })
   })
 
-  // Command executions run against the session's command registry; an
-  // unresolved slash line is a notice, never a model message. The controller
-  // is kept so the exit can abort in-flight dispatches (an interactive
-  // command must settle, not strand its command/run without a done).
-  const commandAbort = new AbortController()
-  const commandSignal = commandAbort.signal
+  const stopSkillChanges = skills === undefined ? undefined : ctx.on('skills/change', refreshSkillCatalog)
+  ctx.effect(() => () => { commandAbort.abort() }, 'tui:slash-cancel')
   /** Local seq source for transcript-injected notices: negative, so it never
    *  collides with a session seq (the live-stream frames' precedent). */
   let localNoticeSeq = 0
@@ -1770,6 +1808,44 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     }
     scheduleRender(true)
   }
+  /** Submit one plain user message. A mid-turn submission is steered and its
+   *  durable echo is delayed, so a local echo paints now; the session/event
+   *  handler drops it once the real user/message frame lands. */
+  const submitUserLine = (text: string): void => {
+    const message = createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    })
+    if (state.turnStartedAt !== undefined) {
+      pendingUser.push({ id: message.id as string, text })
+      scheduleRender(true)
+    }
+    agent.steer(message)
+  }
+  /** Check the current catalog on submit rather than resolving name collisions from the menu cache. */
+  const submitSlashLine = async (text: string): Promise<void> => {
+    const skillName = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/.exec(text)?.[1]
+    try {
+      if (skills !== undefined && skillName !== undefined) {
+        const cwd = skillCwd()
+        const catalog = await skills.snapshot(skillLookup(cwd))
+        if (commandSignal.aborted) return
+        if (cwd !== skillCwd() || !catalog.complete) {
+          injectLocalNotice(`Skill catalog not ready. Try again: ${text}`, 'warn')
+          return
+        }
+        if (catalog.skills.some(skill => skill.name === skillName && skill.invocation.userInvocable)) {
+          submitUserLine(text)
+          return
+        }
+      }
+      const commands: CommandRuntime | undefined = ctx.get('commands')
+      const execution = await commands?.execute(agent, text, [], commandSignal)
+      if (!commandSignal.aborted && execution === undefined) injectLocalNotice(`Unknown command: ${text}`, 'warn')
+    } catch {
+      if (!commandSignal.aborted) injectLocalNotice(`Could not submit: ${text}`, 'warn')
+    }
+  }
   // The exit is one-shot: rapid key chords (or keys landing while the tree
   // tears down after exit) must not start a second flush against a session
   // the teardown has already detached, and must not enqueue work on an agent
@@ -1778,37 +1854,13 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
   // An empty (or fully replayed) session folds nothing, so publish the initial
   // state once: the footer and input bar show from the first frame.
   renderer.render(state, withPanel(view))
+  refreshSkillCatalog()
   renderer.setHandlers({
     onCommit: (text) => {
-      if (exiting) return
+      if (exiting || commandSignal.aborted) return
       setOverlay(undefined)
-      if (!text.startsWith('/')) {
-        const message = createUserMessage({
-          content: [{ type: 'text', text }],
-          source: { kind: 'user' },
-        })
-        // While a turn is in flight the steered message waits for its next
-        // step boundary, so its durable echo is delayed; render a local echo
-        // now so the submission is visible instead of silently swallowed. The
-        // session/event handler drops it once the real user/message frame lands.
-        if (state.turnStartedAt !== undefined) {
-          pendingUser.push({ id: message.id as string, text })
-          scheduleRender(true)
-        }
-        agent.steer(message)
-        return
-      }
-      const commands: CommandRuntime | undefined = ctx.get('commands')
-      if (commands === undefined) {
-        setOverlay({ kind: 'notice', text: `no command runtime: ${text} was not dispatched` })
-        return
-      }
-      void commands.execute(agent, text, [], commandSignal).then((execution) => {
-        // The slip joins the transcript as a local notice frame — rendered
-        // like body content, pushed up by whatever arrives next, and never
-        // cleared by a later submission (a chrome-band overlay would be).
-        if (execution === undefined) injectLocalNotice(`Unknown command: ${text}`, 'warn')
-      })
+      if (text.startsWith('/')) void submitSlashLine(text)
+      else submitUserLine(text)
     },
     onChildPrompt: (text) => {
       if (exiting || openChild === undefined) return
@@ -2180,6 +2232,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       if (exiting) return
       exiting = true
       clearInterval(panelTick)
+      stopSkillChanges?.()
       // Abort in-flight command dispatches: an interactive command waiting on
       // its popup settles as Cancelled, so its command/done lands in the log
       // the flush below persists — no stranded command/run.

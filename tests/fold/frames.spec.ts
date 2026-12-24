@@ -155,6 +155,45 @@ describe('fold: the agent-control calls keep their tool cards', () => {
   })
 })
 
+describe('fold: a loaded skill\'s line view', () => {
+  // The plain-text line view (the fold's `lines` output, consumed by the
+  // non-ink paths) states the load rather than echoing the model-facing
+  // `<skill_content>` envelope; the ink card owns the body rendering.
+  const call = (name: string): SessionEvent<'tool/call'> =>
+    ev('tool/call', { turn: 1, step: 1, callId: ToolCallId('sk1'), name: 'skill', arguments: JSON.stringify({ name }) })
+
+  const result = (text: string, isError = false): SessionEvent<'tool/result'> =>
+    ev('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: ToolCallId('sk1'), content: [{ type: 'text', text }], isError }),
+    })
+
+  const envelope = (name: string): string => [
+    `<skill_content name="${name}">`,
+    '<skill_resources>',
+    'Base directory for this skill: /tmp/skills/' + name,
+    '</skill_resources>',
+    '',
+    '<skill_instructions>',
+    '# Review',
+    'Do the thing.',
+    '</skill_instructions>',
+    '</skill_content>',
+  ].join('\n')
+
+  it('names the load instead of printing the envelope', () => {
+    const { lines } = replay([call('repo-triage'), result(envelope('repo-triage'))])
+    expect(lines).toContain('Loaded skill "repo-triage"\n')
+    expect(lines.join('')).not.toContain('<skill_content')
+  })
+
+  it('keeps the raw block for a failed load', () => {
+    const { lines } = replay([call('gone'), result('skill "gone" is unknown', true)])
+    expect(lines.join('')).toContain('skill "gone" is unknown')
+  })
+})
+
 describe('fold: the subagent delegation card', () => {
   // The subagent tool ships no presentation, so the call falls to the generic
   // card; the fold titles it with the model-written delegation description and

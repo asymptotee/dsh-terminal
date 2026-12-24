@@ -152,6 +152,38 @@ describe('TuiApp rendering', () => {
     ...settled ? { resultContent: [{ type: 'text', text: 'started' }] } : {},
   })
 
+  /** A settled `skill` call whose result is the model-facing envelope the
+   *  upstream tool renders, attribute-escaped the way `renderSkillContent`
+   *  emits it. */
+  const skillFrame = (callId: string, name: string, instructions: readonly string[]): Frame => ({
+    kind: 'tool', seq: 5, turn: 1, step: 1, callId, name: 'skill',
+    args: { name },
+    call: { card: 'generic', title: `Load skill ${name}`, kind: 'read', rawInput: name } as never,
+    resultContent: [{
+      type: 'text',
+      text: [
+        `<skill_content name="${name}">`,
+        '<skill_resources>',
+        'Base directory for this skill: /tmp/skills/' + name,
+        '</skill_resources>',
+        '',
+        '<skill_instructions>',
+        ...instructions,
+        '</skill_instructions>',
+        '</skill_content>',
+      ].join('\n'),
+    }],
+  })
+
+  /** The same frame with the attribute-escaped name a skill carrying a quote
+   *  would produce. */
+  const escapedNameFrame = (): Frame => ({
+    kind: 'tool', seq: 6, turn: 1, step: 1, callId: 'c9', name: 'skill',
+    args: { name: 'a"b' },
+    call: { card: 'generic', title: 'Load skill a"b', kind: 'read', rawInput: 'a"b' } as never,
+    resultContent: [{ type: 'text', text: '<skill_content name="a&quot;b">\n<skill_instructions>\nx\n</skill_instructions>\n</skill_content>' }],
+  })
+
   it('counts agent-control calls in the episode sentence and shows the original cards when opened', async () => {
     const call = (seq: number, name: string, args: Record<string, unknown>): Frame => ({
       kind: 'tool', seq, turn: 1, step: 1, callId: `ac-${seq}`, name,
@@ -784,6 +816,61 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     } finally {
       chalk.level = previous
     }
+  })
+
+  it('renders a loaded skill as one summary row, not the model-facing envelope', () => {
+    const frame = skillFrame('c6', 'repo-triage', ['# Repository triage', '', 'Answer four questions.'])
+    const { lastFrame } = renderApp(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+    const text = lastFrame() ?? ''
+    // The call line names the skill once: the `Load skill ` prefix the tool's
+    // own presentation adds would restate the `Skill(` label beside it.
+    expect(text).toContain('● Skill(repo-triage)')
+    // The summary states which skill was loaded; the XML envelope never
+    // reaches the screen.
+    expect(text).toContain('Loaded skill "repo-triage"')
+    expect(text).not.toContain('· 3 lines')
+    expect(text).not.toContain('<skill_content')
+    expect(text).not.toContain('<skill_instructions>')
+    // The instructions are the model's reading, not a transcript body.
+    expect(text).not.toContain('Answer four questions.')
+  })
+
+  it('keeps a skill card inert to a click', async () => {
+    const frame = skillFrame('c7', 'repo-triage', ['# Repository triage', '', 'Answer four questions.'])
+    const app = renderApp(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={40} />)
+    await settled(60)
+    const before = app.lastFrame() ?? ''
+    const row = before.split('\n').findIndex(line => line.includes('Loaded skill "repo-triage"'))
+    expect(row).toBeGreaterThanOrEqual(0)
+    app.stdin.write(`\x1b[<0;3;${row}M`)
+    await settled(80)
+    // A skill card has no body to toggle: the click changes nothing.
+    expect(app.lastFrame()).toBe(before)
+  })
+
+  it('unescapes the skill name the envelope attribute carries', () => {
+    const { lastFrame } = renderApp(<TuiApp state={state([escapedNameFrame()])} handlers={noopHandlers()} viewportRows={30} />)
+    expect(lastFrame() ?? '').toContain('Loaded skill "a"b"')
+  })
+
+  it('falls back to the raw block when a skill result is not the envelope', () => {
+    const frame: Frame = {
+      kind: 'tool',
+      seq: 31,
+      turn: 1,
+      step: 1,
+      callId: 'c8',
+      name: 'skill',
+      args: { name: 'gone' },
+      call: { card: 'generic', title: 'Load skill gone', kind: 'read', rawInput: 'gone' } as never,
+      resultContent: [{ type: 'text', text: 'skill "gone" is unknown or no longer available' }],
+      isError: true,
+    }
+    const { lastFrame } = renderApp(<TuiApp state={state([frame])} handlers={noopHandlers()} viewportRows={30} />)
+    const text = lastFrame() ?? ''
+    // An error keeps the ordinary result block, in red, with no summary row.
+    expect(text).not.toContain('Loaded skill')
+    expect(text).toContain('is unknown or no longer available')
   })
 
   it('renders long tool output whole, with no expand hint', async () => {

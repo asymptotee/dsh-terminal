@@ -73,12 +73,22 @@ function terminated(text: string): string {
   return text.endsWith('\n') ? text : text + '\n'
 }
 
+/** The name on a skill result's `<skill_content name="…">` envelope. */
+const SKILL_ENVELOPE_NAME = /<skill_content\b[^>]*\bname="([^"]*)"/
+
 /**
  * One completed tool call as terminal lines (the result card).
  * @param frame - the completed tool frame.
  * @returns the newline-terminated lines for the result card.
  */
 export function renderToolResultLines(frame: Extract<Frame, { kind: 'tool' }>): readonly string[] {
+  // A loaded skill's result is the model-facing `<skill_content>` envelope;
+  // the plain-text line view states the load and leaves the instructions on
+  // the model's side, where the ink card shows them on request.
+  if (frame.name === 'skill' && frame.isError !== true) {
+    const name = SKILL_ENVELOPE_NAME.exec(contentToText(frame.resultContent ?? []))
+    if (name !== null && name[1] !== '') return [`Loaded skill "${name[1]}"\n`]
+  }
   const result = frame.result
   if (result === undefined) {
     const text = stripOuterCodeFence(contentToText(frame.resultContent ?? []))

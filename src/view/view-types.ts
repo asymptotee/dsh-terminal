@@ -390,14 +390,16 @@ export interface JobsListView {
   selectedKillable: boolean
 }
 
-/** One registered slash command for the input bar's completion menu. */
+/** One registered command or user-invocable skill in the `/` menu. */
 export interface CommandInfo {
-  /** Command name without the leading slash. */
+  /** Name without the leading slash. */
   name: string
   /** Human-readable summary for the discovery menu. */
   description?: string
   /** Free-form input hint (e.g. `<preset>`), shown after the name. */
   hint?: string
+  /** Skill label in its own column; regular commands leave the column blank. */
+  tag?: 'skill'
 }
 
 /** One choice a picker popup offers. */

@@ -156,11 +156,11 @@ export function InputBar({
   // Slash-menu transient state: the arrow-selected row and the Esc dismissal.
   // Ref mirrors keep key handlers fresh when several keys land inside one
   // throttled render cycle, mirroring the buffer ref's rationale.
-  const [menuIndex, setMenuIndexState] = useState(0)
-  const menuIndexRef = React.useRef(0)
+  const [menuName, setMenuNameState] = useState<string>()
+  const menuNameRef = React.useRef<string | undefined>(undefined)
   const [menuHidden, setMenuHiddenState] = useState(false)
   const menuHiddenRef = React.useRef(false)
-  const setMenuIndex = (next: number): void => { menuIndexRef.current = next; setMenuIndexState(next) }
+  const setMenuName = (next: string | undefined): void => { menuNameRef.current = next; setMenuNameState(next) }
   const setMenuHidden = (next: boolean): void => { menuHiddenRef.current = next; setMenuHiddenState(next) }
   // The slash menu's candidates for a buffer value: the buffer must be typing
   // a command name — a leading slash with no whitespace yet — and match at
@@ -170,6 +170,8 @@ export function InputBar({
     focusMode === 'input' && !approvalPending && value.startsWith('/') && !/\s/.test(value)
       ? commands.filter(command => command.name.startsWith(value.slice(1)))
       : []
+  const selectedMatch = (matches: readonly CommandInfo[], name: string | undefined): number =>
+    Math.max(0, matches.findIndex(item => item.name === name))
 
   const setBuffer = (next: { value: string; cursor: number }): void => {
     const wasEmpty = bufferRef.current.value === ''
@@ -180,7 +182,7 @@ export function InputBar({
     if (wasEmpty && next.value !== '') onFirstInput?.()
     // Any edit re-derives the menu: selection falls back to the first match,
     // and an Esc dismissal lifts so filtering can reopen the menu.
-    if (changed) { setMenuIndex(0); setMenuHidden(false) }
+    if (changed) { setMenuName(commandMatchesFor(next.value)[0]?.name); setMenuHidden(false) }
   }
 
   useInput((input, key) => {
@@ -368,10 +370,11 @@ export function InputBar({
     const matches = commandMatchesFor(bufferRef.current.value)
     if (matches.length > 0 && !menuHiddenRef.current) {
       if (key.escape) { setMenuHidden(true); return }
-      if (key.upArrow) { setMenuIndex(Math.max(0, menuIndexRef.current - 1)); return }
-      if (key.downArrow) { setMenuIndex(Math.min(matches.length - 1, menuIndexRef.current + 1)); return }
+      const selected = selectedMatch(matches, menuNameRef.current)
+      if (key.upArrow) { setMenuName(matches[Math.max(0, selected - 1)]?.name); return }
+      if (key.downArrow) { setMenuName(matches[Math.min(matches.length - 1, selected + 1)]?.name); return }
       if (key.tab) {
-        const pick = matches[Math.min(menuIndexRef.current, matches.length - 1)]
+        const pick = matches[selected]
         if (pick !== undefined) setBuffer({ value: `/${pick.name} `, cursor: pick.name.length + 2 })
         return
       }
@@ -379,7 +382,7 @@ export function InputBar({
         // Enter executes the arrow-selected command: the commit runs exactly
         // as if the same line had been typed and submitted by hand — history
         // entry, the ❯ echo, the ⎿ outcome, all identical.
-        const pick = matches[Math.min(menuIndexRef.current, matches.length - 1)]
+        const pick = matches[selected]
         if (pick === undefined) return
         const text = `/${pick.name}`
         historyRef.current = [...historyRef.current, text]
@@ -614,11 +617,18 @@ export function InputBar({
     hiddenAbove = start
   }
   const caretRowVisible = caretRow - hiddenAbove
-  // The slash menu's live derivation off the rendered buffer; the selection is
-  // clamped so a shrinking filter never points past the last match.
+  // Keep the selected item by name when candidates refresh. If it disappears,
+  // fall back to the first match.
   const menuMatches = commandMatchesFor(value)
   const menuOpen = menuMatches.length > 0 && !menuHidden
-  const menuSelected = Math.min(menuIndex, menuMatches.length - 1)
+  const menuSelected = selectedMatch(menuMatches, menuName)
+  const selectedName = menuMatches[menuSelected]?.name
+  React.useLayoutEffect(() => {
+    if (menuOpen && menuName !== selectedName) {
+      menuNameRef.current = selectedName
+      setMenuNameState(selectedName)
+    }
+  }, [menuOpen, menuName, selectedName])
   // The approval panel owns the screen bottom: the bar renders nothing (the
   // ApprovalPanel takes its rows in the chrome band) while still owning the
   // question's keys through the handler above.
@@ -810,8 +820,12 @@ function CommandMenu({
   // Descriptions align in one column: every label pads to the widest label in
   // the full match list (not just the visible window, so scrolling never
   // shifts the column), then the fixed gap follows.
-  const nameCol = items.reduce((max, item) => Math.max(max, stringWidth(commandLabel(item))), 0)
-  const descriptionBudget = Math.max(0, width - 2 - nameCol - MENU_DESCRIPTION_GAP)
+  const tagWidth = items.some(item => item.tag === 'skill') && width >= 12 ? 5 : 0
+  const tagColumn = tagWidth === 0 ? 0 : tagWidth + MENU_DESCRIPTION_GAP
+  const available = Math.max(0, width - 2 - tagColumn)
+  const nameCol = Math.min(available, items.reduce((max, item) => Math.max(max, stringWidth(commandLabel(item))), 0))
+  const descriptionGap = Math.min(MENU_DESCRIPTION_GAP, available - nameCol)
+  const descriptionBudget = available - nameCol - descriptionGap
   // The overlay's negative `top` is its own row count: the bottom edge lands
   // on the input box's top rule and the rows stack upward out of flow — two
   // extra rows for the clear row and the light-blue cap rule above the menu.
@@ -826,19 +840,18 @@ function CommandMenu({
       {hiddenBefore > 0 ? <Text dimColor>{padToWidth(`  … ${hiddenBefore} more`, width)}</Text> : null}
       {visible.map((item, index) => {
         const isSelected = start + index === selected
-        const label = padToWidth(commandLabel(item), nameCol)
-        const description = item.description === undefined ? '' : truncateToWidth(item.description, descriptionBudget)
-        // Trailing spaces to the full width: the per-cell overwrite that
-        // erases the transcript row underneath (ink trims them away again
-        // when serializing the row, so the frame text stays clean).
-        const pad = Math.max(0, width - 2 - nameCol - MENU_DESCRIPTION_GAP - stringWidth(description))
+        const label = padToWidth(truncateToWidth(commandLabel(item), nameCol), nameCol)
+        const tag = tagWidth === 0 ? '' : ' '.repeat(MENU_DESCRIPTION_GAP) + padToWidth(item.tag ?? '', tagWidth)
+        const description = truncateToWidth(item.description ?? '', descriptionBudget)
+        // Pad to the full width to erase the transcript behind the menu row.
+        const detail = tag + ' '.repeat(descriptionGap) + padToWidth(description, descriptionBudget)
         return isSelected ? (
           <Text key={item.name} color="#a5d8ff">
-            <Text bold>  {label}</Text>{' '.repeat(MENU_DESCRIPTION_GAP)}{description}{' '.repeat(pad)}
+            <Text bold>  {label}</Text>{detail}
           </Text>
         ) : (
           <Text key={item.name} dimColor>
-            {'  '}{label}{' '.repeat(MENU_DESCRIPTION_GAP)}{description}{' '.repeat(pad)}
+            {'  '}{label}{detail}
           </Text>
         )
       })}

@@ -12,6 +12,11 @@ import { apply, Config, flushWithTimeout, run } from '../../src/index.ts'
 import { createFrameState } from '../../src/fold/frames.ts'
 import { appendTurn, bench } from '../helpers/bench.ts'
 
+const skill = (name: string, userInvocable = true, modelInvocable = true) => ({
+  name, description: `Description for ${name}`, invocation: { userInvocable, modelInvocable },
+})
+const catalog = (...skills: ReturnType<typeof skill>[]) => ({ complete: true, skills })
+
 describe('tui driver', () => {
   it('folds submitted lines into frames and flushes before exiting', async () => {
     const test = await bench({
@@ -450,6 +455,168 @@ describe('tui driver', () => {
     expect(notice!.seq).toBeLessThan(0)
     expect(test.views.at(-1)?.overlay).toBeUndefined()
     await test.ctx.fiber.dispose()
+  })
+
+  it('submits a /name naming a user-invocable skill instead of rejecting it', async () => {
+    const steered: string[] = []
+    const test = await bench({
+      commands: { execute: () => Promise.resolve(undefined) },
+      skills: { snapshot: async () => catalog(skill('repo-triage')) },
+      afterPrompt: () => {},
+    })
+    const original = test.agent.steer.bind(test.agent)
+    test.agent.steer = (message: UserMessage) => {
+      steered.push(message.content
+        .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+        .map(block => block.text)
+        .join(''))
+      original(message)
+    }
+    test.handlers.onCommit('/repo-triage')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The line rides as an ordinary user message: the skill tool's pre-step
+    // matches the gesture there and injects the body.
+    expect(steered).toEqual(['/repo-triage'])
+    const notices = test.states.at(-1)!.frames.filter(frame => frame.kind === 'notice')
+    expect(notices).toEqual([])
+    await test.ctx.fiber.dispose()
+  })
+
+  it('keeps the unknown-command slip for a skill the user may not invoke', async () => {
+    const steered: string[] = []
+    const test = await bench({
+      commands: { execute: () => Promise.resolve(undefined) },
+      skills: { snapshot: async () => catalog(skill('model-only', false)) },
+      afterPrompt: () => {},
+    })
+    const original = test.agent.steer.bind(test.agent)
+    test.agent.steer = (message: UserMessage) => {
+      steered.push(message.content
+        .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+        .map(block => block.text)
+        .join(''))
+      original(message)
+    }
+    test.handlers.onCommit('/model-only')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // A skill that opted out of user invocation is not a slash command: the
+    // line stays the slip, and no message reaches the model.
+    expect(steered).toEqual([])
+    const notice = test.states.at(-1)!.frames.at(-1)
+    expect(notice).toMatchObject({ kind: 'notice', summary: 'Unknown command: /model-only', tone: 'warn' })
+    await test.ctx.fiber.dispose()
+  })
+
+  it('picks a skill out of a line carrying arguments', async () => {
+    const steered: string[] = []
+    const test = await bench({
+      commands: { execute: () => Promise.resolve(undefined) },
+      skills: { snapshot: async () => catalog(skill('repo-triage')) },
+      afterPrompt: () => {},
+    })
+    const original = test.agent.steer.bind(test.agent)
+    test.agent.steer = (message: UserMessage) => {
+      steered.push(message.content
+        .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+        .map(block => block.text)
+        .join(''))
+      original(message)
+    }
+    // The gesture grammar requires the name to end at whitespace or the line
+    // end, so the trailing words ride along in the same submitted message.
+    test.handlers.onCommit('/repo-triage look at this repo')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(steered).toEqual(['/repo-triage look at this repo'])
+    await test.ctx.fiber.dispose()
+  })
+
+  it('lists user-invocable skills and gives them priority over same-name commands', async () => {
+    const execute = vi.fn(async () => ({ commandId: CommandId('c'), result: { kind: 'success' as const } }))
+    const afterPrompt = vi.fn()
+    const test = await bench({
+      commands: { execute, list: () => [
+        { name: 'repo-triage', description: 'Same-name command' },
+        { name: 'model-only', description: 'A regular command' },
+      ] },
+      skills: { snapshot: async () => catalog(skill('repo-triage', true, false), skill('model-only', false), skill('hidden-skill', false)) },
+      afterPrompt,
+    })
+    try {
+      expect(test.views.at(-1)?.commands).toEqual([
+        { name: 'model-only', description: 'A regular command' },
+        { name: 'repo-triage', description: 'Description for repo-triage', tag: 'skill' },
+      ])
+      test.handlers.onCommit('/repo-triage')
+      await vi.waitFor(() => expect(afterPrompt).toHaveBeenCalledWith(test.ctx, test.agent.session,
+        expect.objectContaining({ source: { kind: 'user' }, content: [{ type: 'text', text: '/repo-triage' }] }), 1))
+      expect(execute).not.toHaveBeenCalled()
+      test.handlers.onCommit('/model-only')
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledWith(test.agent, '/model-only', [], expect.any(AbortSignal)))
+    } finally {
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('refreshes the slash menu after skill invalidation, retaining the last complete catalog on failure', async () => {
+    const snapshot = vi.fn<() => Promise<{ complete: boolean; skills: ReturnType<typeof skill>[] }>>()
+      .mockResolvedValueOnce(catalog(skill('old-skill')))
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ complete: false, skills: [skill('partial-skill')] })
+      .mockResolvedValueOnce(catalog(skill('new-skill')))
+    const test = await bench({ skills: { snapshot }, afterPrompt: () => {} })
+    try {
+      const names = () => test.views.at(-1)?.commands?.map(item => item.name)
+      expect(names()).toEqual(['old-skill'])
+      for (const count of [2, 3]) {
+        test.ctx.emit('skills/change')
+        await vi.waitFor(() => expect(snapshot).toHaveBeenCalledTimes(count))
+        await Promise.resolve()
+        expect(names()).toEqual(['old-skill'])
+      }
+      test.ctx.emit('skills/change')
+      await vi.waitFor(() => expect(names()).toEqual(['new-skill']))
+    } finally {
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('ignores a pending catalog for the old directory and refreshes after a directory change', async () => {
+    let cwd = '/workspace/old'
+    let finishOld!: (value: ReturnType<typeof catalog>) => void
+    let finishNew!: (value: ReturnType<typeof catalog>) => void
+    const snapshot = vi.fn(async (options: { cwd: string }) => new Promise<ReturnType<typeof catalog>>(resolve => {
+      if (options.cwd === '/workspace/old') finishOld = resolve
+      else finishNew = resolve
+    }))
+    const test = await bench({ skills: { snapshot }, workingDirectory: { get: () => cwd }, afterPrompt: () => {} })
+    try {
+      expect(snapshot).toHaveBeenCalledWith({ cwd, scope: test.agent, signal: expect.any(AbortSignal) })
+      cwd = '/workspace/new'
+      const append = test.agent.session.append as unknown as (type: string, data: unknown) => void
+      append.call(test.agent.session, 'working-directory/change', { cwd })
+      finishOld(catalog(skill('stale-skill')))
+      await vi.waitFor(() => expect(snapshot).toHaveBeenCalledWith({ cwd, scope: test.agent, signal: expect.any(AbortSignal) }))
+      expect(test.views.some(view => view?.commands?.some(item => item.name === 'stale-skill'))).toBe(false)
+      finishNew(catalog(skill('current-skill')))
+      await vi.waitFor(() => expect(test.views.at(-1)?.commands?.map(item => item.name)).toEqual(['current-skill']))
+    } finally {
+      await test.ctx.fiber.dispose()
+    }
+  })
+
+  it('rechecks the current catalog at submission instead of invoking a removed skill', async () => {
+    const execute = vi.fn(async () => ({ commandId: CommandId('c'), result: { kind: 'success' as const } }))
+    const afterPrompt = vi.fn()
+    const snapshot = vi.fn().mockResolvedValueOnce(catalog(skill('repo-triage'))).mockResolvedValue(catalog())
+    const test = await bench({ commands: { execute }, skills: { snapshot }, afterPrompt })
+    try {
+      expect(test.views.at(-1)?.commands?.[0]?.tag).toBe('skill')
+      test.handlers.onCommit('/repo-triage')
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledWith(test.agent, '/repo-triage', [], expect.any(AbortSignal)))
+      expect(afterPrompt).not.toHaveBeenCalled()
+    } finally {
+      await test.ctx.fiber.dispose()
+    }
   })
 
   it('shows the effective sandbox mode from the policy service', async () => {
