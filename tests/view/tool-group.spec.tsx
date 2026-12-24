@@ -6,12 +6,16 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import chalk from 'chalk'
 import { TuiApp } from '../../src/view/renderer.tsx'
 import { groupFrames } from '../../src/view/renderer.tsx'
 import { episodeLabel, isFoldableCall, runClause, runLabel, EpisodeRow } from '../../src/view/transcript.tsx'
 import type { Frame } from '../../src/fold/frames.ts'
-import { createFrameState, foldEvent } from '../../src/fold/frames.ts'
+import { createFrameState, foldAssistantStreamChunk, foldEvent } from '../../src/fold/frames.ts'
 import { noopHandlers, openShellRun, renderApp, renderRaw, settled, state } from '../helpers/render.tsx'
 
 /** A settled shell call as the fold produces it. */
@@ -630,6 +634,123 @@ it('keeps a lone thought before an answer on its own row', () => {
     }
     const rows = groupFrames([live])
     expect(rows.map(row => row.kind)).toEqual(['frame'])
+  })
+})
+
+describe('reasoning handoff', () => {
+  function beginHandoff() {
+    const start = Date.now() - 16_000
+    const deps = {
+      tools: { get: () => ({ presentCall: () => ({ card: 'terminal' as const, title: 'npm test' }) }) },
+      childLabels: new Map(),
+      childErrors: new Map(),
+    }
+    const fold = (current: ReturnType<typeof createFrameState>, event: SessionEvent) => foldEvent(current, event, deps).state
+    const started = fold(createFrameState(), { type: 'turn/start', seq: SessionSeq(1), time: start, data: { turn: 1 } })
+    const live = foldAssistantStreamChunk(started, 1, 1, { type: 'reasoning-delta', index: 0, text: 'last reasoning line' }, start, -1).state
+    const waiting = fold(live, {
+      type: 'assistant/message', seq: SessionSeq(2), time: start + 16_000, surfaceOp: 'append',
+      data: {
+        turn: 1, step: 1, stream: [],
+        message: createAssistantMessage({ content: [{ type: 'reasoning', text: 'last reasoning line' }], source: { provider: 'test', model: 'test' } }),
+      },
+    })
+    return { start, fold, live, waiting }
+  }
+
+  it('holds the reasoning window until the shell call and keeps the elapsed time fixed', async () => {
+    const { start, fold, live, waiting } = beginHandoff()
+    const handlers = noopHandlers()
+    const app = renderApp(<TuiApp state={live} handlers={handlers} />)
+    app.rerender(<TuiApp state={waiting} handlers={handlers} />)
+    // Allow a separate paint with no tool call, rather than relying on Ink
+    // batching the reasoning commit together with the next event.
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Thinking for 16s')
+      expect(app.lastFrame()).toContain('│ last reasoning line')
+      expect(app.lastFrame()).not.toContain('Thought for')
+    })
+
+    const callId = ToolCallId('handoff-c1')
+    const running = fold(waiting, {
+      type: 'tool/call', seq: SessionSeq(3), time: start + 76_000,
+      data: { turn: 1, step: 1, callId, name: 'bash', arguments: '{"command":"npm test"}' },
+    })
+    app.rerender(<TuiApp state={running} handlers={handlers} />)
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Thinking for 16s, running 1 shell command')
+      expect(app.lastFrame()).toContain('⎿  npm test')
+      expect(app.lastFrame()).not.toContain('last reasoning line')
+    })
+
+    const finished = fold(running, {
+      type: 'tool/result', seq: SessionSeq(4), time: start + 77_000, surfaceOp: 'append',
+      data: { turn: 1, step: 1, message: createToolResultMessage({ callId, content: [{ type: 'text', text: 'passed' }], isError: false }) },
+    })
+    app.rerender(<TuiApp state={finished} handlers={handlers} />)
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Thinking for 16s, running 1 shell command')
+      expect(app.lastFrame()).toContain('⎿  npm test')
+    })
+
+    const ended = fold(finished, { type: 'turn/end', seq: SessionSeq(5), time: start + 137_000, data: { turn: 1, reason: { kind: 'completed' } } })
+    app.rerender(<TuiApp state={ended} handlers={handlers} />)
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Thought for 16s, ran 1 shell command')
+      expect(app.lastFrame()).not.toContain('⎿  npm test')
+    })
+  })
+
+  it('hands off a completed shell call to an agent operation without collapsing in between', async () => {
+    const { start, fold, waiting } = beginHandoff()
+    const handlers = noopHandlers()
+    const shellId = ToolCallId('shell')
+    const agentId = ToolCallId('agent')
+    const shell = fold(waiting, {
+      type: 'tool/call', seq: SessionSeq(3), time: start + 16_000,
+      data: { turn: 1, step: 1, callId: shellId, name: 'bash', arguments: '{"command":"npm test"}' },
+    })
+    const afterShell = fold(shell, {
+      type: 'tool/result', seq: SessionSeq(4), time: start + 17_000, surfaceOp: 'append',
+      data: { turn: 1, step: 1, message: createToolResultMessage({ callId: shellId, content: [{ type: 'text', text: 'passed' }], isError: false }) },
+    })
+    const app = renderApp(<TuiApp state={afterShell} handlers={handlers} />)
+    expect(app.lastFrame()).toContain('Thinking for 16s, running 1 shell command')
+    expect(app.lastFrame()).toContain('⎿  npm test')
+
+    const agent = fold(afterShell, {
+      type: 'tool/call', seq: SessionSeq(5), time: start + 77_000,
+      data: { turn: 1, step: 2, callId: agentId, name: 'wait_agent', arguments: '{"timeout_ms":30000}' },
+    })
+    const afterAgent = fold(agent, {
+      type: 'tool/result', seq: SessionSeq(6), time: start + 80_000, surfaceOp: 'append',
+      data: { turn: 1, step: 2, message: createToolResultMessage({ callId: agentId, content: [{ type: 'text', text: 'done' }], isError: false }) },
+    })
+    app.rerender(<TuiApp state={afterAgent} handlers={handlers} />)
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Thinking for 16s, running 1 shell command, running 1 agent operation')
+      expect(app.lastFrame()).toContain('waiting for a teammate 3s · up to 30s')
+      expect(app.lastFrame()).not.toContain('⎿  npm test')
+    })
+
+    const answer = foldAssistantStreamChunk(afterAgent, 1, 3, { type: 'text-delta', index: 0, text: 'An answer' }, start + 140_000, -2).state
+    app.rerender(<TuiApp state={answer} handlers={handlers} />)
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain('Thought for 16s, ran 1 shell command, ran 1 agent operation')
+      expect(app.lastFrame()).toContain('An answer')
+      expect(app.lastFrame()).not.toContain('waiting for a teammate')
+    })
+  })
+
+  it.each(['prose', 'turn end'] as const)('settles a standalone thought when followed by %s', boundary => {
+    const { start, fold, waiting } = beginHandoff()
+    const following = boundary === 'prose'
+      ? foldAssistantStreamChunk(waiting, 1, 2, { type: 'text-delta', index: 0, text: 'An answer' }, start + 20_000, -2).state
+      : fold(waiting, { type: 'turn/end', seq: SessionSeq(3), time: start + 20_000, data: { turn: 1, reason: { kind: 'completed' } } })
+    const { lastFrame } = renderApp(<TuiApp state={following} handlers={noopHandlers()} />)
+    expect(lastFrame()).toContain('Thought for 16s')
+    expect(lastFrame()).toContain(boundary === 'prose' ? 'An answer' : 'Worked for 20s')
+    expect(lastFrame()).not.toContain('last reasoning line')
   })
 })
 

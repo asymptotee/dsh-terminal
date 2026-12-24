@@ -124,6 +124,9 @@ export interface FrameState {
    *  turn/start, cleared on turn/end, so the heartbeat spans the whole turn
    *  (across its steps) instead of flickering step to step. */
   readonly turnStartedAt: number | undefined
+  /** The last settled operation eligible to retain its live view. A new frame
+   *  or a turn boundary releases it; the clock stops at the settlement time. */
+  readonly episodeHandoff: { readonly seq: number; readonly tailSeq: number; readonly time: number } | undefined
   /** Output tokens generated so far this turn; reset on turn/start and summed
    *  across the turn's steps, so the heartbeat shows a per-turn figure. */
   readonly turnTokens: number
@@ -163,7 +166,7 @@ export interface FoldResult {
  * @returns an empty fold state.
  */
 export function createFrameState(): FrameState {
-  return { frames: [], plan: undefined, activeStep: undefined, turnStartedAt: undefined, turnTokens: 0, openAssistant: new Map(), pendingTools: new Map(), pendingCommands: new Map() }
+  return { frames: [], plan: undefined, activeStep: undefined, turnStartedAt: undefined, episodeHandoff: undefined, turnTokens: 0, openAssistant: new Map(), pendingTools: new Map(), pendingCommands: new Map() }
 }
 
 const stepKey = (turn: number, step: number): string => `${turn}:${step}`
@@ -640,7 +643,13 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
           ...thinking === undefined ? {} : { thinking },
         }
         return {
-          state: { ...state, frames: [...state.frames, frame], turnTokens },
+          state: {
+            ...state,
+            frames: [...state.frames, frame],
+            turnTokens,
+            episodeHandoff: state.turnStartedAt !== undefined && thinking !== undefined && text.trim() === ''
+              ? { seq: frame.seq, tailSeq: frame.seq, time: event.time } : undefined,
+          },
           lines: text === '' ? [] : [text.endsWith('\n') ? text : text + '\n'],
         }
       }
@@ -655,7 +664,15 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
       const openAssistant = new Map(state.openAssistant)
       openAssistant.delete(stepKey(turn, step))
       return {
-        state: { ...state, frames: replaceAt(state.frames, index, updated), openAssistant, turnTokens },
+        state: {
+          ...state,
+          frames: replaceAt(state.frames, index, updated),
+          openAssistant,
+          turnTokens,
+          episodeHandoff: state.turnStartedAt !== undefined && index === state.frames.length - 1
+            && updated.thinking !== undefined && text.trim() === ''
+            ? { seq: updated.seq, tailSeq: updated.seq, time: event.time } : state.episodeHandoff,
+        },
         // The streamed deltas already went out; close the line unless the
         // committed text already ends on a newline.
         lines: text === '' || text.endsWith('\n') ? [] : ['\n'],
@@ -719,8 +736,15 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
       }
       const pendingTools = new Map(state.pendingTools)
       pendingTools.delete(message.toolCallId)
+      const tail = state.frames.at(-1)
+      // Parallel calls settle out of order. A result may hold its invocation
+      // behind a later call in the same episode, but not behind visible prose.
+      const episodeHandoff = state.turnStartedAt !== undefined && !updated.isError
+        && tail?.kind === 'tool' && tail.turn === updated.turn && tail.step === updated.step
+        ? { seq: updated.seq, tailSeq: tail.seq, time: event.time }
+        : state.episodeHandoff
       return {
-        state: { ...state, frames: replaceAt(state.frames, index, updated), pendingTools },
+        state: { ...state, frames: replaceAt(state.frames, index, updated), pendingTools, episodeHandoff },
         lines: renderToolResultLines(updated),
       }
     }
@@ -812,6 +836,7 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
           pendingCommands: state.pendingCommands,
           plan: undefined,
           turnStartedAt: event.time,
+          episodeHandoff: undefined,
           turnTokens: 0,
         },
         lines: [],
@@ -859,6 +884,7 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
           pendingCommands: state.pendingCommands,
           activeStep: undefined,
           turnStartedAt: undefined,
+          episodeHandoff: undefined,
         },
         lines: byUser
           ? [renderInterruptedLine()]

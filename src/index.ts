@@ -1495,6 +1495,9 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     if ((event.type as string) === 'job/registered') trackJobCall(event)
     state = foldEvent(state, event, deps).state
   }
+  // A replayed turn may lack an end event. Do not keep its last operation
+  // looking live when the transcript first opens.
+  if (state.episodeHandoff !== undefined) state = { ...state, episodeHandoff: undefined }
 
   // Seed the team panel from the durable log so a resumed session with an
   // existing team shows its roster and task board immediately.

@@ -187,7 +187,7 @@ function windowFrames(frames: readonly Frame[]): { hidden: number; visible: read
 /** One transcript row: a lone frame, a whole episode of think-act work, or a
  *  group of consecutive delegation calls. */
 export type TranscriptRow =
-  | { readonly kind: 'frame'; readonly frame: Frame; readonly key: string }
+  | { readonly kind: 'frame'; readonly frame: Frame; readonly key: string; readonly thinkingHandoff?: true }
   | { readonly kind: 'episode'; readonly parts: readonly EpisodePart[]; readonly key: string }
 
 /** Whether a frame may join an episode: settled reasoning with no answer
@@ -212,18 +212,23 @@ function joinsEpisode(frame: Frame): boolean {
  * byte-identical frames: the log keeps every call, and only the presentation
  * decides how many rows it takes.
  * @param frames - the windowed display stream.
+ * @param handoff - the settled operation eligible to retain its live presentation.
  * @returns the rows to render, in order.
  */
-export function groupFrames(frames: readonly Frame[]): readonly TranscriptRow[] {
+export function groupFrames(frames: readonly Frame[], handoff?: FrameState['episodeHandoff']): readonly TranscriptRow[] {
   const rows: TranscriptRow[] = []
   let run: Frame[] = []
-  /** One frame as an episode part. Only shell calls and reasoning-only assistant
-   *  frames reach a run, so the reasoning narrowing holds by construction. */
-  const partOf = (frame: Frame): EpisodePart => {
-    if (frame.kind === 'tool') return { kind: 'tool', frame, running: isRunningCall(frame) }
+  /** One frame as an episode part. */
+  const partOf = (frame: Frame, held: FrameState['episodeHandoff']): EpisodePart => {
+    if (frame.kind === 'tool') {
+      return {
+        kind: 'tool', frame, running: isRunningCall(frame),
+        ...(held?.seq === frame.seq ? { heldAt: held.time } : {}),
+      }
+    }
     const thinking = frame.kind === 'assistant' ? frame.thinking : undefined
     if (thinking === undefined) throw new Error('episode member without reasoning')
-    return { kind: 'thinking', seq: frame.seq, thinking, live: isLiveThinking(frame) }
+    return { kind: 'thinking', seq: frame.seq, thinking, live: held?.seq === frame.seq || isLiveThinking(frame) }
   }
   /**
    * Close the open run. A run of pure reasoning with nothing new to count is
@@ -232,25 +237,28 @@ export function groupFrames(frames: readonly Frame[]): readonly TranscriptRow[] 
    * stretch of work, and a second `Thought for Ns` row under the first would
    * report it twice.
    */
-  const flush = (): void => {
+  const flush = (held?: FrameState['episodeHandoff']): void => {
     if (run.length === 0) return
     const calls = run.filter(frame => frame.kind === 'tool').length
+    const parts = run.map(frame => partOf(frame, held))
     const above = rows.length > 0 ? rows[rows.length - 1]! : undefined
     if (calls === 0) {
       // Reasoning that concludes the episode above joins it rather than
       // starting a row of its own.
       if (above !== undefined && above.kind === 'episode') {
-        rows[rows.length - 1] = { ...above, parts: [...above.parts, ...run.map(partOf)] }
+        rows[rows.length - 1] = { ...above, parts: [...above.parts, ...parts] }
         run = []
         return
       }
       // Otherwise it keeps its own row: `Thought for 4s` alone is what the
       // settled thinking block already says, dot and all.
-      for (const frame of run) rows.push({ kind: 'frame', frame, key: frameKey(frame) })
+      for (const frame of run) rows.push({
+        kind: 'frame', frame, key: frameKey(frame),
+        ...(frame.seq === held?.seq ? { thinkingHandoff: true } : {}),
+      })
       run = []
       return
     }
-    const parts = run.map(partOf)
     rows.push({ kind: 'episode', parts, key: `episode:${parts[0]!.kind === 'tool' ? parts[0]!.frame.callId : `t${parts[0]!.seq}`}` })
     run = []
   }
@@ -318,7 +326,9 @@ export function groupFrames(frames: readonly Frame[]): readonly TranscriptRow[] 
     flush()
     rows.push({ kind: 'frame', frame, key: frameKey(frame) })
   }
-  flush()
+  // Only a run at the end of the transcript can be between operations. A
+  // new display frame either takes over the live view or closes the run.
+  flush(handoff?.tailSeq === frames.at(-1)?.seq ? handoff : undefined)
   return rows
 }
 
@@ -763,9 +773,7 @@ export function TuiApp({
   // The display stream for the active view, folded into rows: a lone frame, or
   // a collapsed run of settled shell calls. Windowed first so the elision cap
   // counts frames (the durable unit) rather than the rows they collapse into.
-  const activeRows = opened === undefined
-    ? groupFrames(mainWindowed.visible)
-    : groupFrames(childWindowed?.visible ?? [])
+  const activeRows = groupFrames((childWindowed ?? mainWindowed).visible, activeTurn.episodeHandoff)
   /** The collapsible block under a viewport point, or undefined: the hit-test
    *  both the click toggle and the pointer hover share. Only two kinds of row
    *  collapse — an assistant frame carrying settled reasoning, and a run of
@@ -794,7 +802,7 @@ export function TuiApp({
       }
       if (frame.kind !== 'assistant' || frame.thinking === undefined) return undefined
       // The live block always shows its body; toggle and hover serve settled ones.
-      if (frame.streaming && frame.text === '') return undefined
+      if (target.thinkingHandoff === true || (frame.streaming && frame.text === '')) return undefined
     }
     // A fused row is always clickable: it only forms for settled reasoning.
     const scoped = scopedRowKey(target)
@@ -999,6 +1007,7 @@ export function TuiApp({
               approvalCallId={approvalOverlay?.callId}
               thinkingExpanded={thinkingExpanded.has(scoped)}
               thinkingHovered={hoveredRow === scoped}
+              thinkingHandoff={row.thinkingHandoff}
               thinkingRef={blockElRef(scoped)}
               writeExpanded={writeExpanded.has(scoped)}
             />

@@ -59,6 +59,7 @@ export function FrameRow({
   approvalCallId,
   thinkingExpanded,
   thinkingHovered,
+  thinkingHandoff,
   thinkingRef,
   writeExpanded,
 }: {
@@ -68,6 +69,8 @@ export function FrameRow({
   thinkingExpanded: boolean
   /** The pointer rests on this frame's settled thinking header. */
   thinkingHovered: boolean
+  /** Keep the reasoning window open with its final elapsed time during handoff. */
+  thinkingHandoff?: true | undefined
   /** Registers the thinking block's element for the renderer's hit-test
    *  measurements; frames without thinking never call it. */
   thinkingRef?: (el: unknown) => void
@@ -158,13 +161,13 @@ export function FrameRow({
       // breaks inside the message are untouched.
       let last = lines.length - 1
       while (last >= 0 && lines[last] === '') last--
-      const hasText = first !== -1
+      const hasText = first !== -1 && thinkingHandoff !== true
       return (
         <Box flexDirection="column">
-          {/* The reasoning is live while the frame still streams and no visible
-              text has arrived — the first text delta ends the thinking span. */}
+          {/* A committed thought can retain the live window without extending
+              its recorded duration while the next transcript frame is pending. */}
           {frame.thinking !== undefined
-            ? <ThinkingBlock thinking={frame.thinking} live={frame.streaming && frame.text === ''} expanded={thinkingExpanded} hovered={thinkingHovered} blockRef={thinkingRef} />
+            ? <ThinkingBlock thinking={frame.thinking} live={thinkingHandoff === true || (frame.streaming && frame.text === '')} expanded={thinkingExpanded} hovered={thinkingHovered} blockRef={thinkingRef} />
             : null}
           {/* The breathing row belongs to the box-text pair: with no text in
               the frame the box ends it, and the frame wrapper's own margin is
@@ -514,7 +517,15 @@ export type EpisodePart =
     /** The call is still running: its node renders the live call line (the
      *  blinking dot and the invocation) under the episode's header row. */
     readonly running: boolean
+    /** Preserve the invocation in the handoff, with time frozen at settlement. */
+    readonly heldAt?: number
   }
+
+/** Show live work first; hold the last invocation only in the gap between operations. */
+function visibleEpisodeWork(parts: readonly EpisodePart[]): readonly EpisodePart[] {
+  const live = parts.filter(part => part.kind === 'thinking' ? part.live : part.running)
+  return live.length > 0 ? live : parts.filter(part => part.kind === 'tool' && part.heldAt !== undefined)
+}
 
 /** The `⎿`-block rows one text payload occupies: each line wraps at the
  *  terminal width behind its five-column connector indent. Output shows in
@@ -794,8 +805,8 @@ export function episodeRowHeight(
     }
     return rows
   }
-  // Collapsed: the sentence row plus whatever work is still live under it.
-  const liveParts = parts.filter(part => part.kind === 'thinking' ? part.live : part.running)
+  // Collapsed: the sentence and the live or held work beneath it.
+  const liveParts = visibleEpisodeWork(parts)
   const seconds = parts.reduce((total, part) => total + (part.kind === 'thinking' ? part.thinking.seconds : 0), 0)
   const calls = parts.flatMap(part => (part.kind === 'tool'
     ? [{ name: part.frame.name }]
@@ -809,7 +820,7 @@ export function episodeRowHeight(
       // The running call: its own line breaks kept, each wrapped at the width
       // left after the connector's five-column indent — the same rows the
       // live block paints.
-      rows += liveCallLines(part.frame, width).length
+      rows += liveCallLines(part.frame, width, part.heldAt).length
     }
   }
   return rows
@@ -849,21 +860,10 @@ export function EpisodeRow({
   const calls = parts.flatMap(part => (part.kind === 'tool'
     ? [{ name: part.frame.name }]
     : []))
-  // While the episode is still running, its in-flight work shows under the
-  // header row even collapsed: the reasoning window and the command being
-  // executed right now. The episode is where the work is happening, so a
-  // reader sees it there rather than in a second block below.
-  const liveParts = expanded ? [] : parts.filter(part => part.kind === 'thinking' ? part.live : part.running)
-  // Still working counts the open reasoning stream too: the sentence says
-  // `Thinking` and keeps the dot while the model is thinking, even before the
-  // first command starts.
-  const thinkingLive = parts.some(part => part.kind === 'thinking' && part.live)
-  // The episode is still working: its header carries the in-progress dot, and
-  // the settled state drops the dot entirely — a finished row is a plain
-  // statement of what happened, not a status light. The working text is the
-  // default foreground (white) rather than dim, so the row being worked on
-  // reads as the live one.
-  const working = liveParts.length > 0 || thinkingLive
+  // The collapsed episode keeps its working header and the last invocation
+  // across the gap between operations. Expanding still shows the real results.
+  const liveParts = expanded ? [] : visibleEpisodeWork(parts)
+  const working = liveParts.length > 0
   const sentence = episodeLabel(seconds, calls, working)
   // The settled row sits on the body text's column — two in, where a settled
   // `Thought for Ns` row already sits — instead of hugging the left edge.
@@ -927,7 +927,8 @@ export function EpisodeRow({
             /* Collapsed and running a call: a shell call shows the command
                itself, a wait shows what it is waiting for and for how long
                it has been waiting — the one place the model is visibly
-               stuck. Either leaves this line the moment its card is built.
+               stuck. A settled invocation may stay visible until the next
+               operation or transcript boundary.
                A multi-line invocation keeps its own line breaks, every line
                hanging under the `⎿` connector's text column, so the block
                reads as one command rather than a first line with a stray
@@ -937,7 +938,7 @@ export function EpisodeRow({
               flexDirection="column"
               marginTop={liveParts[0]?.kind === 'thinking' ? 1 : 0}
             >
-              {liveCallLines(part.frame, width).map((line, lineIndex) => (
+              {liveCallLines(part.frame, width, part.heldAt).map((line, lineIndex) => (
                 <Text key={lineIndex} dimColor>
                   {lineIndex === 0 ? '  ⎿  ' : '     '}
                   {line}
@@ -1086,8 +1087,8 @@ function liveCallLine(frame: Extract<Frame, { kind: 'tool' }>, now = Date.now())
  *  one-liner reading the panels use too), then wraps at the width left after
  *  the connector's five columns — so a long command's continuation rows hang
  *  under the first row's text instead of running back to the screen edge. */
-function liveCallLines(frame: Extract<Frame, { kind: 'tool' }>, width: number): string[] {
-  return wrapToWidth(liveCallLine(frame), Math.max(1, width - 5))
+function liveCallLines(frame: Extract<Frame, { kind: 'tool' }>, width: number, heldAt?: number): string[] {
+  return wrapToWidth(liveCallLine(frame, heldAt), Math.max(1, width - 5))
 }
 
 /**
