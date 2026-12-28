@@ -373,7 +373,7 @@ export function JobDetail({ view }: { view: JobDetailView }): React.JSX.Element 
           in the bottom line — armed flips them to the confirm gesture. */}
       <Text dimColor>
         {'  '}{view.killArmed
-          ? '再按 x 确认停止 · Esc 取消'
+          ? 'press x again to stop · Esc to cancel'
           : hint}
       </Text>
     </Box>
@@ -414,7 +414,7 @@ function JobsListRowView({
 export function JobsList({ view }: { view: JobsListView }): React.JSX.Element {
   const width = useTerminalWidth()
   const hint = view.killArmed
-    ? '再按 x 确认停止 · Esc 取消'
+    ? 'press x again to stop · Esc to cancel'
     : ['↑/↓ to select', 'Enter to view', ...(view.selectedKillable ? ['x to stop'] : []), 'Esc to close'].join(' · ')
   return (
     <Box flexDirection="column" marginBottom={1}>
@@ -565,7 +565,7 @@ export function WorkflowPanel({
               Workflow
               {block.numbered ? <Text> #{block.ordinal}</Text> : null}
               {block.run.name ? <Text dimColor> ({block.run.name})</Text> : null}
-              <Text dimColor> · {block.memberCount} 成员</Text>
+              <Text dimColor> · {block.memberCount} members</Text>
             </Text>
           </Box>
           {block.rows.map(row => {

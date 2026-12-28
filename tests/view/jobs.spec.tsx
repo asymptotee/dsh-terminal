@@ -67,7 +67,7 @@ describe('jobs summary, list, and detail', () => {
       view={{ status: status(summary({ selected: true })) }}
     />)
     expect(lastFrame()).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle) · 1 shell')
-    expect(lastFrame()).not.toContain('Enter 打开')
+    expect(lastFrame()).not.toContain('Enter to open')
   })
 
   it('paints the segment green, inverted onto a fill while selected', () => {
@@ -213,7 +213,7 @@ describe('jobs summary, list, and detail', () => {
         },
       }}
     />)
-    expect(lastFrame()).toContain('再按 x 确认停止 · Esc 取消')
+    expect(lastFrame()).toContain('press x again to stop · Esc to cancel')
   })
 
   it('renders the opened job as a full-screen detail view', () => {
@@ -307,7 +307,7 @@ describe('jobs summary, list, and detail', () => {
     expect(live.lastFrame()).toContain('← to go back · Esc/Enter/Space to close · x to stop')
     expect(live.lastFrame()).not.toContain('↑/↓')
     const armed = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={{ openJob: detail({ killArmed: true }) }} />)
-    expect(armed.lastFrame()).toContain('再按 x 确认停止 · Esc 取消')
+    expect(armed.lastFrame()).toContain('press x again to stop · Esc to cancel')
     // A settled job cannot be stopped: no stop hint.
     const settled = renderApp(<TuiApp
       state={state([])}

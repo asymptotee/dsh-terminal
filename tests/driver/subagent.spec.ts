@@ -555,7 +555,7 @@ describe('subagent panel', () => {
     test.handlers.onChildPrompt('再来一句')
     await new Promise(resolve => setTimeout(resolve, 0))
     const view = test.views.at(-1)
-    expect(view?.overlay).toEqual({ kind: 'notice', text: '发送失败：该子代理不支持续聊（one-shot）' })
+    expect(view?.overlay).toEqual({ kind: 'notice', text: 'send failed: this subagent does not accept follow-ups (one-shot)' })
     expect(view?.openSubagent?.pending).toEqual([expect.objectContaining({ text: '插一句' })])
     test.handlers.onExit()
     await test.exited

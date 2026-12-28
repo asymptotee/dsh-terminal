@@ -18,7 +18,7 @@ import { useTerminalSize, useTerminalWidth } from './use-terminal.ts'
 import { StatusBar } from './chrome.tsx'
 
 /** The dim note a read-only child's box shows where the editor would be. */
-export const READ_ONLY_CHILD_NOTE = '当前子代理不接受新消息'
+export const READ_ONLY_CHILD_NOTE = 'this subagent does not accept new messages'
 
 /** The main editor's empty-buffer placeholder, shown dim behind the caret;
  *  the first typed character replaces it. */

@@ -47,7 +47,7 @@ describe('question overlay', () => {
     expect(frame).toContain('2. valibot')
     expect(frame).not.toContain('zod ✔')
     expect(frame).not.toContain('valibot ✔')
-    expect(frame).toContain('↑↓ 选择 · Enter 确认 · ←/→ 跳题 · Esc 放弃全部')
+    expect(frame).toContain('↑/↓ to select · Enter to confirm · ←/→ to switch question · Esc to skip all')
     // The input bar renders nothing while the question owns the bottom.
     expect(frame).not.toContain('█')
   })
@@ -132,7 +132,7 @@ describe('question overlay', () => {
     expect(frame).toContain('Ready to submit your answers?')
     expect(frame).toContain('❯ 1. Submit answers')
     // The key hint stays Chinese even on the English Submit step.
-    expect(frame).toContain('↑↓ 选择 · Enter 确认 · ←/→ 回看修改 · Esc 取消')
+    expect(frame).toContain('↑/↓ to select · Enter to confirm · ←/→ to review answers · Esc to cancel')
   })
 
   it('moves the option cursor with the arrows', async () => {
@@ -313,7 +313,7 @@ describe('question overlay', () => {
     // No options: the draft line with its block caret, and the text hint.
     expect(frame).toContain('❯')
     expect(frame).toContain('█')
-    expect(frame).toContain('Enter 提交 · ←/→ 跳题 · Esc 放弃全部')
+    expect(frame).toContain('Enter to submit · ←/→ to switch question · Esc to skip all')
     // Typed characters land in the TuiApp-owned draft; Enter confirms the
     // question (lands on Submit), the second Enter resolves with the custom.
     stdin.write('8080')

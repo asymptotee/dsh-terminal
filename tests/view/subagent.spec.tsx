@@ -290,8 +290,8 @@ describe('subagent panel', () => {
     // and the permission row stays a statement of the current mode. The
     // selected member still marks itself with the ❯ cursor.
     expect(frame).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle)')
-    expect(frame).not.toContain('选择 · Enter 打开')
-    expect(frame).not.toContain('Esc 返回')
+    expect(frame).not.toContain('to select · Enter to open')
+    expect(frame).not.toContain('Esc to')
     expect(frame).toContain('❯')
     expect(frame).toContain('researcher')
     expect(frame).toContain('writer')
@@ -329,7 +329,7 @@ describe('subagent panel', () => {
         view={{ team: { members: [{ name: 'researcher', description: '调研', phase: 'active' }], tasks: [] } }}
       />,
     )
-    expect(lastFrame() ?? '').not.toContain('↑↓ 选择')
+    expect(lastFrame() ?? '').not.toContain('↑/↓ to select')
   })
 
   it('hides the input caret while the team panel holds focus', () => {
@@ -607,7 +607,7 @@ describe('subagent panel', () => {
     await settled()
     // Typing replaces the placeholder with the buffer and the caret.
     expect(lastFrame() ?? '').toContain('❯ 换个思路█')
-    expect(lastFrame() ?? '').not.toContain('(Enter 发送')
+    expect(lastFrame() ?? '').not.toContain('❯ █subagent')
     stdin.write('\r')
     await settled()
     expect(onChildPrompt).toHaveBeenCalledWith('换个思路')
@@ -629,7 +629,7 @@ describe('subagent panel', () => {
     expect(frame).not.toContain('❯ █')
     // The identity rides the read-only box's dim note (above the panel band
     // at the screen bottom) — no separate header row leads the panels.
-    expect(frame).toContain('subagent: 调研包结构 · 当前子代理')
+    expect(frame).toContain('subagent: 调研包结构 · this subagent does not accept new messages')
     expect(frame.indexOf('subagent: 调研包结构')).toBeLessThan(frame.indexOf('◯ main'))
   })
 

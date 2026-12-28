@@ -351,7 +351,7 @@ function QuestionReview({
         )
       })}
       <Text> </Text>
-      <Text dimColor>{indent}↑↓ 选择 · Enter 确认 · ←/→ 回看修改 · Esc 取消</Text>
+      <Text dimColor>{indent}↑/↓ to select · Enter to confirm · ←/→ to review answers · Esc to cancel</Text>
     </>
   )
 }
@@ -436,8 +436,8 @@ function QuestionStep({
       <Text> </Text>
       <Text dimColor>
         {indent}{hasOptions
-          ? `${question.multiSelect === true ? '↑↓ 选择 · space 勾选 · ' : '↑↓ 选择 · '}Enter 确认 · ←/→ 跳题 · Esc 放弃全部`
-          : 'Enter 提交 · ←/→ 跳题 · Esc 放弃全部'}
+          ? `${question.multiSelect === true ? '↑/↓ to select · space to check · ' : '↑/↓ to select · '}Enter to confirm · ←/→ to switch question · Esc to skip all`
+          : 'Enter to submit · ←/→ to switch question · Esc to skip all'}
       </Text>
     </>
   )
@@ -541,8 +541,8 @@ export function PlanReviewPanel({
       <Text> </Text>
       <Text dimColor>
         {inputLive
-          ? ' 输入修改意见 · Enter 连同反馈提交 · Esc 保持规划'
-          : ' ↑↓ 选择 · Enter 确认 · Esc 保持规划'}
+          ? ' type feedback · Enter to submit with feedback · Esc to keep planning'
+          : ' ↑/↓ to select · Enter to confirm · Esc to keep planning'}
       </Text>
     </Box>
   )

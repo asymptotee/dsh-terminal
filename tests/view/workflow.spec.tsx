@@ -34,7 +34,7 @@ describe('workflow panel', () => {
     const frame = lastFrame() ?? ''
     // The header carries the workflow mark, the model-chosen run name in
     // parentheses, and the member count.
-    expect(frame).toContain('Workflow (发布流程) · 2 成员')
+    expect(frame).toContain('Workflow (发布流程) · 2 members')
     expect(frame).toContain('调研 · 1')
     expect(frame).toContain('deps-audit')
     expect(frame).toContain('no-phase')
@@ -145,12 +145,12 @@ describe('workflow panel', () => {
     expect(frame).toContain('member-01')
     expect(frame).not.toContain('member-12')
     // The run header stays pinned above the window no matter the scroll.
-    expect(frame).toContain('Workflow (big) · 12 成员')
+    expect(frame).toContain('Workflow (big) · 12 members')
     // Selecting an early member centers the window around it.
     const selected = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={runView([run], { workflowSelected: 2 })} />)
     const frame2 = selected.lastFrame() ?? ''
     expect(frame2).toContain('member-02')
-    expect(frame2).toContain('Workflow (big) · 12 成员')
+    expect(frame2).toContain('Workflow (big) · 12 members')
     expect(frame2).not.toContain('member-12')
   })
 
@@ -209,7 +209,7 @@ describe('workflow panel', () => {
     // The read-only member view's box shows the dim note instead of a
     // caret — it takes no keys — while the standing footer facts stay:
     // same model/effort/cwd/context/permission rows the main view shows.
-    expect(frame).toContain('当前子代理不接受新消息')
+    expect(frame).toContain('this subagent does not accept new messages')
     expect(frame).not.toContain('█')
     expect(frame).toContain('test-model · high · /workspace/repo · context: 12k/1000k (1%)')
     expect(frame).toContain('workspace-write')
@@ -224,8 +224,8 @@ describe('workflow panel', () => {
     const main = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={runView([run], { workflowSelected: 1, status })} />)
     const frame = main.lastFrame() ?? ''
     expect(frame).toContain('⏵⏵ workspace-write mode on (shift+tab to cycle)')
-    expect(frame).not.toContain('Esc 返回')
-    expect(frame).toContain('Workflow (r) · 1 成员')
+    expect(frame).not.toContain('Esc to')
+    expect(frame).toContain('Workflow (r) · 1 members')
     const child = renderApp(<TuiApp
       state={state([])}
       handlers={noopHandlers()}
@@ -235,9 +235,9 @@ describe('workflow panel', () => {
         status,
       })}
     />)
-    expect(child.lastFrame() ?? '').not.toContain('Esc 返回')
+    expect(child.lastFrame() ?? '').not.toContain('Esc to')
     const idle = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={runView([run], { status })} />)
-    expect(idle.lastFrame() ?? '').not.toContain('Esc 返回')
+    expect(idle.lastFrame() ?? '').not.toContain('Esc to')
   })
 
   it('numbers only colliding run names, leading the number before the name', () => {
@@ -251,9 +251,9 @@ describe('workflow panel', () => {
     const frame = lastFrame() ?? ''
     // The unique name stays clean; the colliding pair numbers within its
     // group, counting occurrences in projection order.
-    expect(frame).toContain('Workflow (solo) · 1 成员')
-    expect(frame).toContain('Workflow #1 (demo) · 1 成员')
-    expect(frame).toContain('Workflow #2 (demo) · 1 成员')
+    expect(frame).toContain('Workflow (solo) · 1 members')
+    expect(frame).toContain('Workflow #1 (demo) · 1 members')
+    expect(frame).toContain('Workflow #2 (demo) · 1 members')
     // The number leads the parenthesized name.
     expect(frame).toContain('#1 (demo)')
     expect(frame).toContain('#2 (demo)')
@@ -301,9 +301,9 @@ describe('workflow panel', () => {
     }
     const app = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} completedLingerMs={40} view={runView([settledRun])} />)
     await settled(10)
-    expect(app.lastFrame() ?? '').toContain('Workflow (done-run) · 1 成员')
+    expect(app.lastFrame() ?? '').toContain('Workflow (done-run) · 1 members')
     await settled(200)
-    expect(app.lastFrame() ?? '').not.toContain('Workflow (done-run) · 1 成员')
+    expect(app.lastFrame() ?? '').not.toContain('Workflow (done-run) · 1 members')
     // A new running run flips allSettled and cancels the hide.
     app.rerender(<TuiApp
       state={state([])}
@@ -312,7 +312,7 @@ describe('workflow panel', () => {
       view={runView([{ id: 'wf-2', name: 'new-run', status: 'running', phases: [{ key: 'missing', members: [member(1, 'm2', 'c-2', 'running')] }] }])}
     />)
     await settled()
-    expect(app.lastFrame() ?? '').toContain('Workflow (new-run) · 1 成员')
+    expect(app.lastFrame() ?? '').toContain('Workflow (new-run) · 1 members')
   })
 
   it('keeps the settled panel visible while the cursor is held', async () => {
@@ -330,7 +330,7 @@ describe('workflow panel', () => {
     />)
     await settled(80)
     // Past the linger, but the held cursor suppresses the hide.
-    expect(app.lastFrame() ?? '').toContain('Workflow (done-run) · 1 成员')
+    expect(app.lastFrame() ?? '').toContain('Workflow (done-run) · 1 members')
   })
 
   it('hides the input caret while the workflow panel holds focus', () => {
@@ -384,7 +384,7 @@ describe('workflow panel', () => {
     const { lastFrame } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={view} />)
     const frame = lastFrame() ?? ''
     // The workflow run leads the band, the roster follows below it.
-    expect(frame.indexOf('Workflow (r) · 1 成员')).toBeLessThan(frame.indexOf('普通子代理'))
+    expect(frame.indexOf('Workflow (r) · 1 members')).toBeLessThan(frame.indexOf('普通子代理'))
     // An approval question owns the screen bottom: the panels wait it out.
     const approval = renderApp(<TuiApp
       state={state([])}

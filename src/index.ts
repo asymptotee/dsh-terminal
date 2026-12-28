@@ -1911,13 +1911,13 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
         }
         const code = (error as { code?: unknown }).code
         const message = (error as { message?: unknown }).message
-        const reason = code === 'subagent/not-resumable' ? '该子代理不支持续聊（one-shot）'
-          : code === 'subagent/parent-unavailable' ? '父会话不可用，无法投递'
-          : code === 'subagent/unauthorized' ? '该子代理不属于当前会话'
-          : code === 'subagent/delivery-unavailable' ? '子代理收件箱暂不可用'
+        const reason = code === 'subagent/not-resumable' ? 'this subagent does not accept follow-ups (one-shot)'
+          : code === 'subagent/parent-unavailable' ? 'parent session unavailable; not delivered'
+          : code === 'subagent/unauthorized' ? 'this subagent does not belong to this session'
+          : code === 'subagent/delivery-unavailable' ? 'subagent inbox unavailable'
           : typeof message === 'string' && message !== '' ? message
-          : `发送失败（${String(code ?? 'unknown')}）`
-        setOverlay({ kind: 'notice', text: `发送失败：${reason}` })
+          : `unknown error (${String(code ?? 'unknown')})`
+        setOverlay({ kind: 'notice', text: `send failed: ${reason}` })
         scheduleRender(true)
       })
     },
@@ -1959,7 +1959,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       } catch {
         // A kill racing the job's own settlement can throw (unknown job or a
         // fence rejection); the settled event converges the view either way.
-        setOverlay({ kind: 'notice', text: `停止失败：${target.id} 已不在运行` })
+        setOverlay({ kind: 'notice', text: `stop failed: ${target.id} is no longer running` })
       }
       scheduleRender(true)
     },

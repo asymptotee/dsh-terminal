@@ -81,7 +81,7 @@ describe('plan review overlay', () => {
     expect(frame).toContain('2. Tell DSH what to change')
     expect(frame).not.toContain('Leave plan mode')
     expect(frame).not.toContain('Stay in plan mode')
-    expect(frame).toContain('↑↓ 选择 · Enter 确认 · Esc 保持规划')
+    expect(frame).toContain('↑/↓ to select · Enter to confirm · Esc to keep planning')
     // The input row's caret only exists while the ❯ sits on it.
     expect(frame).not.toContain('█')
     // The generic wizard never renders for a plan review.
@@ -119,7 +119,7 @@ describe('plan review overlay', () => {
     expect(frame).toContain('1. Yes')
     expect(frame).toContain('❯ 2.')
     expect(frame).toContain('█Tell DSH what to change')
-    expect(frame).toContain('输入修改意见 · Enter 连同反馈提交 · Esc 保持规划')
+    expect(frame).toContain('type feedback · Enter to submit with feedback · Esc to keep planning')
     // The first typed character replaces the placeholder; Enter then submits
     // the keep-planning answer with the draft as its custom text.
     stdin.write('改用相对路径')
