@@ -20,8 +20,9 @@ function deps(
   tools: Record<string, ToolPresentation> = {},
   childLabels: ReadonlyMap<string, string> = new Map(),
   childErrors: ReadonlyMap<string, { message: string; code: string }> = new Map(),
+  teamMemberName: (childId: string) => string | undefined = () => undefined,
 ): FoldDeps {
-  return { tools: { get: name => tools[name] }, childLabels, childErrors }
+  return { tools: { get: name => tools[name] }, childLabels, childErrors, teamMemberName }
 }
 
 function assistant(text: string): SessionEvent<'assistant/message'> {
@@ -458,6 +459,7 @@ describe('fold: notices', () => {
       seq: 1,
       summary: 'Background subagent child-1 failed before it finished.',
       error: { message: 'Connection reset by peer', code: 'NETWORK_ERROR' },
+      settlementTone: 'error',
     }])
     expect(folded.lines).toContain('  Error: Connection reset by peer (code: NETWORK_ERROR)\n')
   })
@@ -487,6 +489,7 @@ describe('fold: notices', () => {
       seq: 1,
       summary: 'Background subagent child-1 failed before it finished.',
       error: { message: 'Rate limit exceeded', code: 'QUOTA' },
+      settlementTone: 'error',
     }])
     expect(folded.lines).not.toContain('  partial work before the failure\n')
   })
@@ -705,6 +708,106 @@ describe('fold: notices', () => {
       deps(),
     )
     expect(folded.lines).toEqual(['[notice] Background command "ls" completed (exit code: 0)\n'])
+  })
+
+  // Agent Teams teammates settle whenever they go inactive, then wake again on
+  // the next message; the routine completion notice would repeat the same
+  // "finished" line for a member the team panel already tracks.
+  function foldTeamSettlement(
+    summary: string,
+    options: { team?: boolean; error?: boolean } = {},
+  ): FoldResult {
+    const source = {
+      kind: 'subagent-settled',
+      form: 'notice',
+      summary,
+      senderSessionId: 'member-1',
+    } as unknown as MessageSource
+    const errors = options.error === true
+      ? new Map([['member-1', { message: 'Connection reset by peer', code: 'NETWORK_ERROR' }]])
+      : new Map()
+    return foldEvent(
+      createFrameState(),
+      ev('user/message', createUserMessage({
+        content: [{ type: 'text', text: summary }],
+        source,
+      })),
+      deps({}, new Map([['member-1', '负责校验：认领 task-2，写并运行 verify.sh']]), errors, id => options.team === true && id === 'member-1' ? 'verifier' : undefined),
+    )
+  }
+
+  it('names a teammate relay by its roster name, not its spawn description', () => {
+    const folded = foldEvent(
+      createFrameState(),
+      ev('user/message', createUserMessage({
+        content: [
+          { type: 'text', text: 'Agent member-1 sent a message: ' },
+          { type: 'text', text: 'task-1 done.' },
+        ],
+        source: { kind: 'agent-message', form: 'relay', senderSessionId: 'member-1' } as unknown as MessageSource,
+      })),
+      deps({}, new Map([['member-1', 'PM：需求规格 PRD 与 README']]), new Map(), id => id === 'member-1' ? 'pm' : undefined),
+    )
+    expect(folded.state.frames).toEqual([{
+      kind: 'notice',
+      seq: 1,
+      summary: 'Message from agent "pm"',
+      body: 'task-1 done.',
+      agentMessage: true,
+    }])
+  })
+
+  it('hides a teammate\'s routine completion settlement', () => {
+    for (const summary of [
+      'Background subagent member-1 finished and will do no further work unless you send it more.',
+      'Background subagent member-1 finished. It cannot receive follow-up messages.',
+    ]) {
+      const folded = foldTeamSettlement(summary, { team: true })
+      expect(folded.state.frames).toEqual([])
+      expect(folded.lines).toEqual([])
+    }
+  })
+
+  it('keeps a non-team subagent\'s routine completion settlement', () => {
+    const summary = 'Background subagent member-1 finished and will do no further work unless you send it more.'
+    const folded = foldTeamSettlement(summary, { team: false })
+    expect(folded.state.frames).toEqual([{
+      kind: 'notice',
+      seq: 1,
+      summary: 'Background subagent "负责校验：认领 task-2，写并运行 verify.sh" finished and will do no further work unless you send it more.',
+    }])
+  })
+
+  it('keeps abnormal teammate settlements visible with a marker tone', () => {
+    for (const [summary, tone] of [
+      ['Background subagent member-1 was stopped before it finished.', 'warn'],
+      ['Background subagent member-1 ran out of room before it finished.', 'warn'],
+      ['Background subagent member-1 declined the task.', 'warn'],
+      ['Background subagent member-1 failed before it finished.', 'error'],
+      ['Background subagent member-1 ended abnormally (weird) before it finished.', 'error'],
+    ] as const) {
+      const folded = foldTeamSettlement(summary, { team: true })
+      expect(folded.state.frames).toHaveLength(1)
+      expect(folded.state.frames[0]).toMatchObject({ kind: 'notice', settlementTone: tone })
+    }
+  })
+
+  it('keeps a routine settlement without a marker tone', () => {
+    const summary = 'Background subagent member-1 finished and will do no further work unless you send it more.'
+    const folded = foldTeamSettlement(summary, { team: false })
+    expect(folded.state.frames[0]).not.toHaveProperty('settlementTone')
+  })
+
+  it('keeps a teammate\'s settlement when its last turn failed', () => {
+    const summary = 'Background subagent member-1 finished and will do no further work unless you send it more.'
+    const folded = foldTeamSettlement(summary, { team: true, error: true })
+    expect(folded.state.frames).toEqual([{
+      kind: 'notice',
+      seq: 1,
+      summary: 'Background subagent "verifier" finished and will do no further work unless you send it more.',
+      error: { message: 'Connection reset by peer', code: 'NETWORK_ERROR' },
+      settlementTone: 'error',
+    }])
   })
 })
 

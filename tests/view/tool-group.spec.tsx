@@ -391,7 +391,7 @@ describe('groupFrames', () => {
     // between two stretches of work and kept their episodes apart. The step's
     // calls are all there is to show, so the row should not exist at all.
     const frames = state([]).frames
-    const deps = { tools: { get: () => undefined }, childLabels: new Map(), childErrors: new Map() }
+    const deps = { tools: { get: () => undefined }, childLabels: new Map(), childErrors: new Map(), teamMemberName: () => undefined }
     let folded = createFrameState()
     const events = [
       { type: 'assistant/message', seq: 1, time: 1, data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: 'think' }, { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{}' }] } } },
@@ -644,6 +644,7 @@ describe('reasoning handoff', () => {
       tools: { get: () => ({ presentCall: () => ({ card: 'terminal' as const, title: 'npm test' }) }) },
       childLabels: new Map(),
       childErrors: new Map(),
+      teamMemberName: () => undefined,
     }
     const fold = (current: ReturnType<typeof createFrameState>, event: SessionEvent) => foldEvent(current, event, deps).state
     const started = fold(createFrameState(), { type: 'turn/start', seq: SessionSeq(1), time: start, data: { turn: 1 } })

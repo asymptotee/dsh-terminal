@@ -422,6 +422,29 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
     expect(frame).not.toContain('⎿')
   })
 
+  it('tints only the settlement marker for non-routine endings', () => {
+    // #51cf66 / #ffd43b / red — the marker carries the state; the summary
+    // text keeps the terminal default foreground so long notices stay calm.
+    const previous = chalk.level
+    chalk.level = 3
+    try {
+      const raw = (tone?: 'warn' | 'error') => renderRaw(<TuiApp
+        state={state([{
+          kind: 'notice', seq: 1, summary: 'Background subagent child-1 ran out of room before it finished.',
+          ...tone === undefined ? {} : { settlementTone: tone },
+        }])}
+        handlers={noopHandlers()}
+      />)
+      expect(raw(undefined)).toMatch(/\u001b\[38;2;81;207;102m●\u001b\[39m Background subagent/)
+      expect(raw('warn')).toMatch(/\u001b\[38;2;255;212;59m●\u001b\[39m Background subagent/)
+      expect(raw('error')).toMatch(/\u001b\[31m●\u001b\[39m Background subagent/)
+      // The text itself carries no foreground color of its own.
+      expect(raw('warn')).not.toMatch(/\[38;2;255;212;59m[^\u001b]*ran out of room/)
+    } finally {
+      chalk.level = previous
+    }
+  })
+
   it('puts the assistant marker on the first non-empty line, not a leading newline', () => {
     const frames: Frame[] = [
       { kind: 'assistant', seq: 2, turn: 1, step: 1, text: '\nanswer', streaming: false },

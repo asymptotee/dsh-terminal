@@ -388,6 +388,14 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     tools: { get: name => teamToolPresentation(name) ?? registeredTools?.get(name) },
     childLabels,
     childErrors,
+    // Read lazily: the team roster is seeded from the projection before the
+    // replay and refreshed on every team event, so this closure sees it. The
+    // owned main session is the Team Lead: once a team exists, its relays
+    // reach teammates with the Lead's session id, which would otherwise
+    // truncate to `session-`.
+    teamMemberName: childId => childId === agent.session.id
+      ? (teamBase === undefined ? undefined : 'lead')
+      : teamBase?.members.find(member => member.id === childId)?.name,
   }
   let state = createFrameState()
   // The status bar shows the effective sandbox mode: the policy service folds
@@ -1484,6 +1492,9 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       view = { ...view, status: { ...view.status, cwd: current } }
     }
   }
+  // Seed the team roster from the durable log before the replay: the fold
+  // consults it to drop routine teammate settlement notices while replaying.
+  refreshTeam()
   // Fold the replay without per-event renders: the intermediate states are
   // not interactable, painting each one wastes time on large logs, and an
   // early paint of the still-empty stream would flash the fresh-session
@@ -1499,9 +1510,6 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
   // looking live when the transcript first opens.
   if (state.episodeHandoff !== undefined) state = { ...state, episodeHandoff: undefined }
 
-  // Seed the team panel from the durable log so a resumed session with an
-  // existing team shows its roster and task board immediately.
-  refreshTeam()
   // Seed the permission badge from the folded projection before the first
   // render: a resumed session's last /permission switch lives in the log.
   refreshPermissionBadge()

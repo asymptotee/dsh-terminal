@@ -11,7 +11,10 @@ import { SUBAGENT_FADE_MS } from '../../src/index.ts'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { bench } from '../helpers/bench.ts'
 
+const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
+
 describe('subagent panel', () => {
+
   it('lists a direct child with its descriptor label, activity, and this turn\'s output tokens', async () => {
     const test = await bench({ afterPrompt: () => {} })
     const child = test.ctx.sessions.create(SessionId('child-1'), {
@@ -274,6 +277,168 @@ describe('subagent panel', () => {
     // ↑ on the lead row still leaves the panel (the entry gesture's reverse).
     test.handlers.onPanelMove(-1)
     expect(test.views.at(-1)?.teamSelected).toBeUndefined()
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('drops a teammate\'s routine completion notice from the transcript', async () => {
+    const teamProjection = {
+      members: [{ id: 'm-1', name: 'verifier', description: '负责校验', phase: 'active' }],
+      tasks: [],
+    }
+    const test = await bench({
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam' ? teamProjection : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    const child = test.ctx.sessions.create(SessionId('m-1'), {
+      meta: { parentSession: test.agent.session.id, origin: 'subagent' },
+    })
+    child.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: '负责校验' })
+    await settle()
+    const summary = 'Background subagent m-1 finished and will do no further work unless you send it more.'
+    test.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: summary }],
+      source: { kind: 'subagent-settled', form: 'notice', summary, senderSessionId: SessionId('m-1') },
+    }), { surfaceOp: 'append' })
+    await settle()
+    expect(test.states.at(-1)?.frames.filter(frame => frame.kind === 'notice')).toEqual([])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('keeps a teammate\'s abnormal settlement and a non-team subagent\'s completion', async () => {
+    const test = await bench({
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam'
+          ? { members: [{ id: 'm-1', name: 'verifier', description: '负责校验', phase: 'active' }], tasks: [] }
+          : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    const child = test.ctx.sessions.create(SessionId('m-1'), {
+      meta: { parentSession: test.agent.session.id, origin: 'subagent' },
+    })
+    child.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: '负责校验' })
+    await settle()
+    const stopped = 'Background subagent m-1 was stopped before it finished.'
+    test.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: stopped }],
+      source: { kind: 'subagent-settled', form: 'notice', summary: stopped, senderSessionId: SessionId('m-1') },
+    }), { surfaceOp: 'append' })
+    const ordinary = test.ctx.sessions.create(SessionId('child-ordinary'), {
+      meta: { parentSession: test.agent.session.id, origin: 'subagent' },
+    })
+    ordinary.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: 'ordinary' })
+    const finished = 'Background subagent child-ordinary finished and will do no further work unless you send it more.'
+    test.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: finished }],
+      source: { kind: 'subagent-settled', form: 'notice', summary: finished, senderSessionId: SessionId('child-ordinary') },
+    }), { surfaceOp: 'append' })
+    await settle()
+    expect(test.states.at(-1)?.frames.filter(frame => frame.kind === 'notice')).toMatchObject([
+      { summary: 'Background subagent "verifier" was stopped before it finished.' },
+      { summary: 'Background subagent "ordinary" finished and will do no further work unless you send it more.' },
+    ])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('drops the replayed routine teammate notice on a resumed session', async () => {
+    const teamProjection = {
+      members: [{ id: 'm-1', name: 'verifier', description: '负责校验', phase: 'active' }],
+      tasks: [],
+    }
+    const test = await bench({
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam' ? teamProjection : undefined,
+      },
+      seed: (session) => {
+        const summary = 'Background subagent m-1 finished and will do no further work unless you send it more.'
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: summary }],
+          source: { kind: 'subagent-settled', form: 'notice', summary, senderSessionId: SessionId('m-1') },
+        }), { surfaceOp: 'append' })
+      },
+      afterPrompt: () => {},
+    })
+    await settle()
+    // The roster is seeded before the replay, so the replayed notice is
+    // hidden just like the live one.
+    expect(test.states.at(-1)?.frames.filter(frame => frame.kind === 'notice')).toEqual([])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('names a teammate\'s relay notice by its roster name, not its spawn description', async () => {
+    const test = await bench({
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam'
+          ? { members: [{ id: 'm-1', name: 'pm', description: 'PM：需求规格 PRD 与 README', phase: 'active' }], tasks: [] }
+          : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    const child = test.ctx.sessions.create(SessionId('m-1'), {
+      meta: { parentSession: test.agent.session.id, origin: 'subagent' },
+    })
+    child.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: 'PM：需求规格 PRD 与 README' })
+    await settle()
+    test.agent.session.append('user/message', createUserMessage({
+      content: [
+        { type: 'text', text: 'Agent m-1 sent a message: ' },
+        { type: 'text', text: '需求文档写好了' },
+      ],
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: SessionId('m-1') },
+    }), { surfaceOp: 'append' })
+    await settle()
+    expect(test.states.at(-1)?.frames.filter(frame => frame.kind === 'notice')).toMatchObject([
+      { summary: 'Message from agent "pm"', body: '需求文档写好了', agentMessage: true },
+    ])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('names the team lead\'s relay by its roster name inside a teammate\'s transcript', async () => {
+    const test = await bench({
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam'
+          ? { members: [{ id: 'm-1', name: 'pm', description: 'PM：需求规格 PRD 与 README', phase: 'active' }], tasks: [] }
+          : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    const child = test.ctx.sessions.create(SessionId('m-1'), {
+      meta: { parentSession: test.agent.session.id, origin: 'subagent' },
+    })
+    child.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: 'PM：需求规格 PRD 与 README' })
+    await settle()
+    // The Lead's send_message reaches a teammate with the Lead's own session
+    // id as senderSessionId in the relay source.
+    child.append('user/message', createUserMessage({
+      content: [
+        { type: 'text', text: 'Team message from lead:' },
+        { type: 'text', text: '补充一条边界用例' },
+      ],
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: test.agent.session.id },
+    }), { surfaceOp: 'append' })
+    await settle()
+    const opened = test.states.at(-1)?.frames
+    expect(opened).toBeDefined()
+    // Open the teammate's transcript view and check its relay notice.
+    test.handlers.onPanelOpen()
+    test.handlers.onPanelMove(1)
+    test.handlers.onPanelEnter()
+    const childFrames = test.views.at(-1)?.openSubagent?.state.frames ?? []
+    expect(childFrames.filter(frame => frame.kind === 'notice')).toMatchObject([
+      { summary: 'Message from agent "lead"', body: '补充一条边界用例', agentMessage: true },
+    ])
     test.handlers.onExit()
     await test.exited
     await test.ctx.fiber.dispose()

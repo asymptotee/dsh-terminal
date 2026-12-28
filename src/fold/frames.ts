@@ -78,6 +78,10 @@ export type Frame =
      *  by the driver): the transcript renders the row in the shared warning
      *  yellow (#ffd43b) instead of the settlement green. */
     tone?: 'warn'
+    /** Marker-only tint for a subagent settlement that did not complete
+     *  normally: the ● turns warning yellow for stopped / quota / refusal
+     *  endings and red for failed endings; the summary text stays default. */
+    settlementTone?: 'warn' | 'error'
     /** Another agent's message (a subagent report, a team peer delivery): the
      *  transcript folds it to its dim one-line account and opens the message
      *  body on a click, instead of the notice card's always-visible body. */
@@ -152,6 +156,11 @@ export interface FoldDeps {
   childLabels: ReadonlyMap<string, string>
   /** Child session id → error detail of its last failed turn, shown on its settlement notice. */
   childErrors: ReadonlyMap<string, { message: string; code: string }>
+  /** Resolve one child session id to its Agent Teams roster name, or undefined
+   *  when the child is not a teammate. A teammate's routine completion notice
+   *  is omitted; relays and abnormal settlements name it by this roster name
+   *  instead of its spawn description. */
+  teamMemberName: (childId: string) => string | undefined
 }
 
 /** The result of folding one event: the adopted state plus the lines it renders. */
@@ -313,6 +322,30 @@ function rewriteJobSettlement(summary: string): string {
   return `Background ${jobNoun(kind)} "${label}" ${jobVerb(status)}${bracket}`
 }
 
+/** The upstream completion sentences a settled child reports when its turn
+ *  ends normally: a continuable child can still be woken, a one-shot child
+ *  cannot receive follow-ups. */
+const ROUTINE_SETTLEMENT_SUFFIXES = [
+  ' finished and will do no further work unless you send it more.',
+  ' finished. It cannot receive follow-up messages.',
+] as const
+
+/** Whether a settlement account is the routine completion sentence. */
+function isRoutineSettlement(summary: string): boolean {
+  return ROUTINE_SETTLEMENT_SUFFIXES.some(suffix => summary.endsWith(suffix))
+}
+
+/** The marker tint of a non-routine subagent settlement: stopped, quota, and
+ *  refusal endings are warnings; failures and abnormal endings are errors.
+ *  Routine completions return undefined (the default green marker). */
+function settlementTone(summary: string, hasError: boolean): 'warn' | 'error' | undefined {
+  if (hasError || summary.endsWith(' failed before it finished.') || summary.endsWith(') before it finished.')) return 'error'
+  if (summary.endsWith(' was stopped before it finished.')
+    || summary.endsWith(' ran out of room before it finished.')
+    || summary.endsWith(' declined the task.')) return 'warn'
+  return undefined
+}
+
 /** Rewrite the subagent tool's result into a one-word status. The success
  *  render is `started subagent <uuid>` (the activation payload the tool
  *  prints); the card shows the bare `started` — the id lives in the roster
@@ -357,6 +390,7 @@ function noticeFrame(
   content: readonly ContentBlock[],
   childLabels: ReadonlyMap<string, string>,
   childErrors: ReadonlyMap<string, { message: string; code: string }>,
+  teamMemberName: (childId: string) => string | undefined,
 ): Extract<Frame, { kind: 'notice' }> | undefined {
   const [head, ...rest] = content
   const headIsText = head !== undefined && head.type === 'text'
@@ -365,10 +399,13 @@ function noticeFrame(
   // from <name>:` — in its head block. The terminal reads it as
   // `Message from agent "<label>"` instead: the roster label names the sender,
   // and the preface's raw id (or the runtime's own wording) never reaches the
-  // row. A notice uses its own summary, and anything else falls back to the
-  // head text.
+  // row. A teammate prefers its unique roster name over the spawn
+  // description its descriptor label carries. A notice uses its own summary,
+  // and anything else falls back to the head text.
   const senderId = 'senderSessionId' in source ? (source as { senderSessionId?: string }).senderSessionId : undefined
-  const senderLabel = senderId === undefined ? undefined : childLabels.get(senderId) ?? senderId.slice(0, 8)
+  const senderLabel = senderId === undefined
+    ? undefined
+    : teamMemberName(senderId) ?? childLabels.get(senderId) ?? senderId.slice(0, 8)
   // The goal tool's wrap-up account is machine-shaped `<action>: <objective>`;
   // the terminal reads it as a plain sentence, named for what happened to the
   // goal rather than for the tool that touched it.
@@ -393,7 +430,9 @@ function noticeFrame(
   const body = contentToText(headIsText ? rest : content, '\n')
   // Relay/settlement notice text embeds the sender's raw session id; swap it
   // for the friendly roster label when known, so notices match the roster.
-  const label = senderId === undefined ? undefined : childLabels.get(senderId)
+  const label = senderId === undefined
+    ? undefined
+    : teamMemberName(senderId) ?? childLabels.get(senderId)
   // Swap the raw session id for the friendly label, quoted so the agent name
   // reads as a distinct token inside the settlement sentence.
   const rename = (text: string): string =>
@@ -404,6 +443,14 @@ function noticeFrame(
   // drop. Relays, team peer deliveries, and plugin notices have no such id.
   const settlementSenderId = visibleNoticeForm(source) === 'notice' ? senderId : undefined
   const error = settlementSenderId !== undefined ? childErrors.get(settlementSenderId) : undefined
+  // A teammate's routine completion is routine team traffic: the team panel
+  // already tracks the member, and its repeated settle notices would read as
+  // the same agent finishing again. Only the routine completion sentence is
+  // hidden; failures, stops, and quota endings still show.
+  if ((source.kind as string) === 'subagent-settled' && settlementSenderId !== undefined
+    && error === undefined && isRoutineSettlement(summary) && teamMemberName(settlementSenderId) !== undefined) {
+    return undefined
+  }
   // A subagent settlement notice shows only its one-line summary — plus the red
   // error line when the child failed. Its "Its closing message:" body is
   // redundant in the terminal (the coordinator already holds the child's
@@ -412,12 +459,19 @@ function noticeFrame(
   const showBody = settlementSenderId === undefined && renamedBody !== '' && goalSummary === undefined
   // Another agent's message folds to the dim account with its body on a click.
   const agentMessage = visibleNoticeForm(source) === 'relay'
+  // Only the settlement marker changes color for non-routine endings: the
+  // summary text keeps the default foreground so a long notice does not flood
+  // the transcript, matching the panels' status-icon coloring.
+  const tone = (source.kind as string) === 'subagent-settled' && settlementSenderId !== undefined
+    ? settlementTone(summary, error !== undefined)
+    : undefined
   return {
     kind: 'notice',
     seq,
     summary: rename(summary),
     ...showBody ? { body: renamedBody } : {},
     ...error === undefined ? {} : { error },
+    ...tone === undefined ? {} : { settlementTone: tone },
     ...agentMessage ? { agentMessage: true as const } : {},
     // The goal's own settlement is the session speaking about itself: a plain
     // ● row, no dim, no body.
@@ -586,7 +640,7 @@ export function foldEvent(state: FrameState, event: SessionEvent, deps: FoldDeps
       // Notice- and relay-form injections are terminal-visible: a background
       // subagent settling, a job finishing, another agent's report.
       if (visibleNoticeForm(source) !== undefined) {
-        const notice = noticeFrame(event.seq, source, content, deps.childLabels, deps.childErrors)
+        const notice = noticeFrame(event.seq, source, content, deps.childLabels, deps.childErrors, deps.teamMemberName)
         return notice === undefined
           ? { state, lines: [] }
           : {

@@ -139,7 +139,11 @@ export function FrameRow({
         <Box flexDirection="column">
           {frame.tone === 'warn'
             ? <Text color="#ffd43b">● {frame.summary}</Text>
-            : <Text><Text color="#51cf66">●</Text> {frame.summary}</Text>}
+            : frame.settlementTone === 'warn'
+              ? <Text><Text color="#ffd43b">●</Text> {frame.summary}</Text>
+              : frame.settlementTone === 'error'
+                ? <Text><Text color="red">●</Text> {frame.summary}</Text>
+                : <Text><Text color="#51cf66">●</Text> {frame.summary}</Text>}
           {frame.body === undefined ? null : <IndentedBlock text={trimNewline(frame.body)} />}
           {frame.error === undefined ? null : (
             <Text>
