@@ -132,8 +132,8 @@ export function StatusBar({
               )
               : null}
             {/* The jobs summary trails the collaboration axes: it is session
-                state, not a mode, and its selected form is the rung the ↓
-                ladder lands on. */}
+                state, not a mode, and its selected form is the top rung of
+                the ↓ ladder (the panels follow below it). */}
             {jobs !== undefined && (status.mode !== undefined || status.planMode === true)
               ? <Text dimColor> · </Text>
               : null}

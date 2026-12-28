@@ -22,7 +22,7 @@ import { createFrameState, foldAssistantStreamChunk, foldEvent, readableFailureM
 import type { FoldDeps, Frame, FrameState } from './fold/frames.ts'
 import { teamToolPresentation } from './fold/team-present.ts'
 import { createInkRenderer, foldInvocationLine } from './view/renderer.tsx'
-import type { ApprovalChoice, CommandInfo, PickerPopupView, GoalPanelInfo, GoalPhase, JobDetailView, JobsListRow, JobsListView, Overlay, QuestionAnswer, QuestionItem, RenderView, StatusJobsSummary, SubagentRow, TeamPanelInfo, TeamTaskRow, TuiRenderer, WorkflowMemberRow, WorkflowMemberStatus, WorkflowPanelInfo, WorkflowPhaseGroup, WorkflowRunRow, WorkflowRunStatus } from './view/renderer.tsx'
+import type { ApprovalChoice, CommandInfo, PanelOpenTarget, PickerPopupView, GoalPanelInfo, GoalPhase, JobDetailView, JobsListRow, JobsListView, Overlay, QuestionAnswer, QuestionItem, RenderView, StatusJobsSummary, SubagentRow, TeamPanelInfo, TeamTaskRow, TuiRenderer, WorkflowMemberRow, WorkflowMemberStatus, WorkflowPanelInfo, WorkflowPhaseGroup, WorkflowRunRow, WorkflowRunStatus } from './view/renderer.tsx'
 
 // Re-exported so driver suites import the renderer contract without reaching
 // the ink view's .tsx module directly (the host aggregate compiles specs).
@@ -1862,6 +1862,65 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
   // the teardown has already detached, and must not enqueue work on an agent
   // that is disposing.
   let exiting = false
+  // The panel ladder top to bottom, as the view renders it: the status bar's
+  // jobs rung sits above the panels (team > workflow > subagent), and each
+  // rung is present only while it has rows to cursor. A hidden settled board
+  // is not in the ladder.
+  function rungAvailable(rung: PanelOpenTarget): boolean {
+    switch (rung) {
+      case 'jobs': return liveJobsCount() > 0
+      case 'team': return teamBase !== undefined && teamBase.members.length > 0
+      case 'workflow': {
+        const workflow = workflowPanel()
+        return workflow !== undefined && workflow.memberCount > 0
+      }
+      case 'subagent': return rosterRows().length > 0
+    }
+  }
+  function panelLadder(): PanelOpenTarget[] {
+    return (['jobs', 'team', 'workflow', 'subagent'] as const).filter(rungAvailable)
+  }
+  /** The rung `step` places away from `from` in the ladder, or undefined at
+   *  an end (or when `from` is not in the ladder). */
+  function adjacentRung(from: PanelOpenTarget, step: -1 | 1, ladder: readonly PanelOpenTarget[]): PanelOpenTarget | undefined {
+    const index = ladder.indexOf(from)
+    if (index === -1) return undefined
+    const next = index + step
+    return next >= 0 && next < ladder.length ? ladder[next] : undefined
+  }
+  /** Select one rung's first row, dropping every other cursor; returns false
+   *  when the rung is unavailable. Keeps panelNav engaged so the arrows keep
+   *  walking the ladder. */
+  function openRung(rung: PanelOpenTarget): boolean {
+    if (!rungAvailable(rung)) return false
+    if (rung === 'jobs') {
+      if (jobsSelected === undefined) jobsSelected = 1
+      panelSelected = undefined
+      teamSelected = undefined
+      workflowSelected = undefined
+    } else if (rung === 'team') {
+      if (teamSelected === undefined) teamSelected = 0
+      panelSelected = undefined
+      workflowSelected = undefined
+      jobsSelected = undefined
+      jobsListOpen = false
+    } else if (rung === 'workflow') {
+      if (workflowSelected === undefined) workflowSelected = 1
+      panelSelected = undefined
+      teamSelected = undefined
+      jobsSelected = undefined
+      jobsListOpen = false
+    } else {
+      if (panelSelected === undefined) panelSelected = 0
+      teamSelected = undefined
+      workflowSelected = undefined
+      jobsSelected = undefined
+      jobsListOpen = false
+    }
+    panelNav = true
+    scheduleRender(true)
+    return true
+  }
   // An empty (or fully replayed) session folds nothing, so publish the initial
   // state once: the footer and input bar show from the first frame.
   renderer.render(state, withPanel(view))
@@ -2006,90 +2065,84 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       pickerSettle?.({ cancelled: true })
       pickerSettle = undefined
     },
-    onPanelOpen: () => {
+    onPanelOpen: (targets?: readonly PanelOpenTarget[]) => {
       if (exiting) return
-      // Navigation priority: team > workflow > subagent roster; Enter from any
-      // opens the selected transcript. An existing selection is kept, so
-      // dropping into navigation from an open child starts on that child's own
-      // row. The workflow branch needs at least one member — a run that only
-      // just started (no agent() yet) has no row worth cursoring.
-      const workflow = workflowPanel()
-      if (teamBase !== undefined && teamBase.members.length > 0) {
-        if (teamSelected === undefined) teamSelected = 0
-        panelSelected = undefined
-        workflowSelected = undefined
-        jobsSelected = undefined
-        jobsListOpen = false
-      } else if (workflow !== undefined && workflow.memberCount > 0) {
-        // Members only (no main row): the cursor starts on the first member;
-        // Esc from the child view is the way back to the main view.
-        if (workflowSelected === undefined) workflowSelected = 1
-        panelSelected = undefined
-        teamSelected = undefined
-        jobsSelected = undefined
-        jobsListOpen = false
-      } else if (rosterRows().length > 0) {
-        if (panelSelected === undefined) panelSelected = 0
-        teamSelected = undefined
-        workflowSelected = undefined
-        jobsSelected = undefined
-        jobsListOpen = false
-      } else if (liveJobsCount() > 0) {
-        // The jobs rung is the ladder's last — the footer's blue segment,
-        // behind every other panel's activity. It needs a live job: the
-        // segment itself counts live jobs only.
-        if (jobsSelected === undefined) jobsSelected = 1
-        panelSelected = undefined
-        teamSelected = undefined
-        workflowSelected = undefined
-      } else {
-        return
-      }
-      panelNav = true
-      scheduleRender(true)
+      // The view hands the visible ladder (top to bottom); a direct caller
+      // without one uses the driver's own ladder. ↓ enters the topmost
+      // available rung: the status bar's jobs segment comes first, then the
+      // panels (team > workflow > subagent). The first row is selected when
+      // the rung has no cursor yet, so dropping into navigation from an open
+      // child starts on that child's own row.
+      const ladder = targets === undefined ? panelLadder() : targets.filter(rungAvailable)
+      const first = ladder[0]
+      if (first !== undefined) openRung(first)
     },
-    onPanelMove: (delta) => {
+    onPanelMove: (delta, targets) => {
       if (exiting) return
+      // The ladder the view sees; a direct caller without one gets the
+      // driver's default. Crossing a rung's edge moves to the adjacent rung
+      // (jobs ↔ panels), and leaving the top rung hands the keys back to the
+      // input.
+      const ladder = targets === undefined ? panelLadder() : targets.filter(rungAvailable)
       // A read-only child view has no editor to hand the keys to, so ↑ past
-      // the first row stays put there instead of exiting navigation onto a
+      // the top row stays put there instead of exiting navigation onto a
       // surface that cannot take input; Esc is the way out.
       const exitUpBlocked = openChild !== undefined
         && children.get(openChild)?.continuable !== true
+      const leaveUp = (): void => {
+        if (exitUpBlocked) return
+        panelSelected = undefined
+        teamSelected = undefined
+        workflowSelected = undefined
+        jobsSelected = undefined
+        jobsListOpen = false
+        panelNav = false
+        scheduleRender(true)
+      }
       if (teamSelected !== undefined) {
-        // ↑ at the main row leaves the panel back to where ↓ found it (the
-        // input bar or the open child's editor), mirroring the entry gesture.
-        if (delta < 0 && teamSelected === 0) {
-          if (exitUpBlocked) return
-          teamSelected = undefined
-          panelNav = false
-          scheduleRender(true)
-          return
-        }
         const count = teamBase?.members.length ?? 0
         if (count === 0) return
-        // Rows are [main, ...members]: the selection spans 0..count. ↓ on the
-        // last member wraps back to the lead row — the roster is a ring, so
-        // walking past the end lands on the way home instead of stopping
-        // dead. ↑ on the main row still leaves the panel (the entry gesture).
+        // Rows are [main, ...members]: the selection spans 0..count.
+        if (delta < 0 && teamSelected === 0) {
+          const previous = adjacentRung('team', -1, ladder)
+          if (previous === undefined) leaveUp()
+          else openRung(previous)
+          return
+        }
         const next = teamSelected + delta
-        teamSelected = next > count ? 0 : Math.max(0, next)
+        if (next > count) {
+          // ↓ past the last member moves to the next rung when one exists;
+          // with none, the roster is a ring and wraps home to the lead row.
+          const following = adjacentRung('team', 1, ladder)
+          if (following === undefined) {
+            teamSelected = 0
+            scheduleRender(true)
+          } else {
+            openRung(following)
+          }
+          return
+        }
+        teamSelected = Math.max(0, next)
         scheduleRender(true)
         return
       }
       if (workflowSelected !== undefined) {
-        // ↑ at the first member leaves the panel back to where ↓ found it,
-        // mirroring the entry gesture.
-        if (delta < 0 && workflowSelected === 1) {
-          if (exitUpBlocked) return
-          workflowSelected = undefined
-          panelNav = false
-          scheduleRender(true)
-          return
-        }
         const count = workflowPanel()?.memberCount ?? 0
         if (count === 0) return
         // Members only (no main row): the selection spans 1..count.
-        workflowSelected = Math.min(count, Math.max(1, workflowSelected + delta))
+        if (delta < 0 && workflowSelected === 1) {
+          const previous = adjacentRung('workflow', -1, ladder)
+          if (previous === undefined) leaveUp()
+          else openRung(previous)
+          return
+        }
+        const next = workflowSelected + delta
+        if (next > count) {
+          const following = adjacentRung('workflow', 1, ladder)
+          if (following !== undefined) openRung(following)
+          return
+        }
+        workflowSelected = Math.max(1, next)
         scheduleRender(true)
         return
       }
@@ -2103,28 +2156,45 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
           scheduleRender(true)
           return
         }
-        // The footer's rung is one row: ↑ leaves the panel back to where ↓
-        // found it (never a child transcript, so it is never blocked); ↓ has
-        // no lower rung to take.
+        // The footer's rung is one row: ↑ leaves up the ladder (or to the
+        // input at the top), ↓ moves to the next rung below.
         if (delta < 0) {
-          jobsSelected = undefined
+          const previous = adjacentRung('jobs', -1, ladder)
+          if (previous === undefined) {
+            jobsSelected = undefined
+            closeJobOutput()
+            panelNav = false
+            scheduleRender(true)
+          } else {
+            closeJobOutput()
+            openRung(previous)
+          }
+          return
+        }
+        const following = adjacentRung('jobs', 1, ladder)
+        if (following !== undefined) {
           closeJobOutput()
-          panelNav = false
-          scheduleRender(true)
+          openRung(following)
         }
         return
       }
       if (panelSelected === undefined) return
-      // ↑ at the main row leaves the panel, mirroring the team panel and the
-      // ↓ gesture that entered it.
+      // ↑ at the main row moves up the ladder, or leaves navigation from the
+      // top rung, mirroring the ↓ gesture that entered it.
       if (delta < 0 && panelSelected === 0) {
-        if (exitUpBlocked) return
-        panelSelected = undefined
-        panelNav = false
-        scheduleRender(true)
+        const previous = adjacentRung('subagent', -1, ladder)
+        if (previous === undefined) leaveUp()
+        else openRung(previous)
         return
       }
-      panelSelected = Math.min(rosterRows().length, Math.max(0, panelSelected + delta))
+      const count = rosterRows().length
+      const next = panelSelected + delta
+      if (next > count) {
+        const following = adjacentRung('subagent', 1, ladder)
+        if (following !== undefined) openRung(following)
+        return
+      }
+      panelSelected = Math.max(0, next)
       scheduleRender(true)
     },
     onPanelEnter: () => {

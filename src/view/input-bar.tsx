@@ -12,7 +12,7 @@ import stringWidth from 'string-width'
 import type { ScrollAction } from './terminal.ts'
 import { clickFromInput, containsMouseReport, moveFromInput, wheelDeltaFromInput } from './terminal.ts'
 import type { ClickPosition } from './terminal.ts'
-import type { CommandInfo, GoalPanelInfo, InputHandlers, PickerPopupView, StatusInfo } from './view-types.ts'
+import type { CommandInfo, GoalPanelInfo, InputHandlers, PanelOpenTarget, PickerPopupView, StatusInfo } from './view-types.ts'
 import { padToWidth, titledRule, truncateToWidth, wrapToWidth } from './text-helpers.ts'
 import { useTerminalSize, useTerminalWidth } from './use-terminal.ts'
 import { StatusBar } from './chrome.tsx'
@@ -58,7 +58,7 @@ export function InputBar({
   onQuestionSkip,
   onQuestionStep,
   onQuestionTextChange,
-  panelAvailable = false,
+  panelTargets = [],
   commands = [],
   picker,
   status,
@@ -124,8 +124,9 @@ export function InputBar({
   /** A job detail owns the transcript window: the input region collapses to
    *  the standing footer (the detail draws its own light-blue rules). */
   jobDetailOpen?: boolean
-  /** Whether the subagent panel has rows, so `↓` from an empty editor can enter it. */
-  panelAvailable?: boolean
+  /** The visible panel ladder, top to bottom, so `↓` from an empty editor
+   *  enters its first rung and a panel move can cross between rungs. */
+  panelTargets?: readonly PanelOpenTarget[]
   /** The registered slash commands; a leading-`/` buffer opens the completion menu. */
   commands?: readonly CommandInfo[]
   /** The picker popup's state; present while it floats above the box. */
@@ -314,8 +315,8 @@ export function InputBar({
       // — so Enter switches to another transcript without leaving the child
       // view; the continuable editor asks for an empty buffer first, the
       // read-only view has nothing to protect.
-      if (key.downArrow && panelAvailable && (!childPromptable || value === '')) {
-        handlers.onPanelOpen()
+      if (key.downArrow && panelTargets.length > 0 && (!childPromptable || value === '')) {
+        handlers.onPanelOpen(panelTargets)
         return
       }
       if (!childPromptable) {
@@ -349,8 +350,8 @@ export function InputBar({
     }
     if (focusMode === 'panel') {
       // The panel owns the arrows, Enter (open the selected row), and Esc.
-      if (key.upArrow) handlers.onPanelMove(-1)
-      else if (key.downArrow) handlers.onPanelMove(1)
+      if (key.upArrow) handlers.onPanelMove(-1, panelTargets)
+      else if (key.downArrow) handlers.onPanelMove(1, panelTargets)
       else if (key.return) handlers.onPanelEnter()
       else if (key.escape) handlers.onPanelBack()
       return
@@ -521,8 +522,8 @@ export function InputBar({
     if (key.downArrow) {
       if (historyIndex < 0 && moveCaretRow(1)) return
       if (historyIndex < 0) {
-        // An empty editor's `↓` enters the subagent panel when it has rows.
-        if (value === '' && panelAvailable) handlers.onPanelOpen()
+        // An empty editor's `↓` enters the first visible panel in the ladder.
+        if (value === '' && panelTargets.length > 0) handlers.onPanelOpen(panelTargets)
         return
       }
       const next = historyIndex + 1

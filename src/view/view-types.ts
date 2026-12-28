@@ -11,6 +11,12 @@ import type { FrameState } from '../fold/frames.ts'
 /** The user's answer to a pending approval question. */
 export type ApprovalChoice = 'allow' | 'reject' | 'cancel'
 
+/** One panel in the `↓` ladder, as the view actually renders it. The order
+ *  matches the screen top to bottom: the status bar's jobs rung sits above
+ *  the workflow/subagent/team panels, and a settled team or workflow the view
+ *  has hidden is not in the ladder at all. */
+export type PanelOpenTarget = 'jobs' | 'team' | 'workflow' | 'subagent'
+
 /** Callbacks the input bar hands to the driver. */
 export interface InputHandlers {
   /** Submit one user line (Enter on a non-empty buffer). */
@@ -21,11 +27,14 @@ export interface InputHandlers {
   onApproval(choice: ApprovalChoice): void
   /** Request a clean exit (Ctrl+D or a second Ctrl+C). */
   onExit(): void
-  /** Move keyboard focus into the subagent/team panels (`↓`) — from the input
-   *  bar, or from an opened child view to switch to another transcript. */
-  onPanelOpen(): void
-  /** Move the panel selection by `delta` rows. */
-  onPanelMove(delta: number): void
+  /** Move keyboard focus into the panel ladder (`↓`) — from the input bar,
+   *  or from an opened child view to switch to another transcript. The view
+   *  passes the visible ladder (top to bottom); omitted keeps the driver's
+   *  own default ladder (for direct callers and tests). */
+  onPanelOpen(targets?: readonly PanelOpenTarget[]): void
+  /** Move the panel selection by `delta` rows. The view's current ladder
+   *  lets a move cross between the jobs rung and the panels below it. */
+  onPanelMove(delta: number, targets?: readonly PanelOpenTarget[]): void
   /** Enter the selected panel row's view (the main row returns to the input bar). */
   onPanelEnter(): void
   /** Step back: a continuable child's first Esc drops into its editor and

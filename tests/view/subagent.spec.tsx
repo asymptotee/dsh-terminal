@@ -201,16 +201,68 @@ describe('subagent panel', () => {
       />,
     )
     await settled(10)
-    // While the panel is up, ↓ still enters it.
+    // While the panel is up, ↓ still enters it, naming the panel the view rendered.
     app.stdin.write('\x1b[B')
     await settled()
     expect(onPanelOpen).toHaveBeenCalledTimes(1)
+    expect(onPanelOpen).toHaveBeenLastCalledWith(['team'])
     onPanelOpen.mockClear()
     await settled(200)
     expect(app.lastFrame() ?? '').not.toContain('Agent Team ·')
     app.stdin.write('\x1b[B')
     await settled()
     expect(onPanelOpen).not.toHaveBeenCalled()
+  })
+
+  it('falls through to the jobs rung once the settled team has hidden', async () => {
+    const team: TeamPanelInfo = {
+      members: [{ name: 'lead', description: 'lead', phase: 'active' }],
+      tasks: [{ subject: 'done thing', status: 'completed', ownerName: 'lead', blocked: false }],
+    }
+    const onPanelOpen = vi.fn()
+    const app = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={{ ...noopHandlers(), onPanelOpen }}
+        completedLingerMs={40}
+        view={{
+          team,
+          status: { model: 'm', cwd: '/w', mode: 'workspace-write', jobs: { segments: [{ word: 'shell', count: 1 }] } },
+        }}
+      />,
+    )
+    await settled(200)
+    expect(app.lastFrame() ?? '').not.toContain('Agent Team ·')
+    app.stdin.write('\x1b[B')
+    await settled()
+    // The hidden team is not a target: ↓ hands focus to the jobs rung below.
+    expect(onPanelOpen).toHaveBeenCalledTimes(1)
+    expect(onPanelOpen).toHaveBeenLastCalledWith(['jobs'])
+  })
+
+  it('hands the visible ladder top-down with the jobs rung above the team panel', async () => {
+    const onPanelOpen = vi.fn()
+    const onPanelMove = vi.fn()
+    const team = { members: [{ name: 'lead', description: 'lead', phase: 'active' }], tasks: [] }
+    const status = { model: 'm', cwd: '/w', mode: 'workspace-write', jobs: { segments: [{ word: 'shell', count: 1 }] } }
+    const { stdin } = renderApp(<TuiApp
+      state={state([])}
+      handlers={{ ...noopHandlers(), onPanelOpen, onPanelMove }}
+      view={{ team, status }}
+    />)
+    stdin.write('\x1b[B')
+    await settled()
+    expect(onPanelOpen).toHaveBeenLastCalledWith(['jobs', 'team'])
+    // In panel mode a move also carries the ladder so the driver can cross
+    // from the jobs rung down onto the team panel.
+    const inPanel = renderApp(<TuiApp
+      state={state([])}
+      handlers={{ ...noopHandlers(), onPanelOpen, onPanelMove }}
+      view={{ team, status, teamSelected: 0 }}
+    />)
+    inPanel.stdin.write('\x1b[B')
+    await settled()
+    expect(onPanelMove).toHaveBeenLastCalledWith(1, ['jobs', 'team'])
   })
 
   it('keeps the panel while a teammate is still resident even if every task is done', async () => {
@@ -542,7 +594,7 @@ describe('subagent panel', () => {
     stdin.write('\r')
     stdin.write('\x1b')
     await settled()
-    expect(onPanelMove).toHaveBeenCalledWith(1)
+    expect(onPanelMove).toHaveBeenCalledWith(1, ['subagent'])
     expect(onPanelEnter).toHaveBeenCalledTimes(1)
     expect(onPanelBack).toHaveBeenCalledTimes(1)
   })
@@ -692,7 +744,7 @@ describe('subagent panel', () => {
     expect(lastFrame() ?? '').not.toContain('█')
     stdin.write('\x1b[B') // Down
     await settled()
-    expect(onPanelMove).toHaveBeenCalledWith(1)
+    expect(onPanelMove).toHaveBeenCalledWith(1, ['subagent'])
     stdin.write('\r')
     await settled()
     expect(onPanelEnter).toHaveBeenCalledTimes(1)

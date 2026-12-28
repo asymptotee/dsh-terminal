@@ -33,7 +33,7 @@ import {
   transcriptMarginTop,
 } from './terminal.ts'
 import type { ClickPosition } from './terminal.ts'
-import type { InputHandlers, Overlay, PlanReviewNarrowed, QuestionAnswerItem, QuestionDraft, QuestionItem, RenderView, TuiRenderer } from './view-types.ts'
+import type { InputHandlers, Overlay, PanelOpenTarget, PlanReviewNarrowed, QuestionAnswerItem, QuestionDraft, QuestionItem, RenderView, TuiRenderer } from './view-types.ts'
 import {
   ApprovalPanel,
   BACK_TO_BOTTOM_LABEL,
@@ -630,6 +630,16 @@ export function TuiApp({
   })
   const subagents = view?.subagents ?? []
   const opened = view?.openSubagent
+  // The panels `↓` walks, top to bottom as they render: the status bar's
+  // jobs rung first, then the panel priority order (team > workflow >
+  // subagent), each gated on the visibility the view computed — a settled
+  // team or workflow it has hidden is not in the ladder at all.
+  const panelTargets: readonly PanelOpenTarget[] = [
+    ...(view?.status?.jobs !== undefined ? ['jobs' as const] : []),
+    ...(teamVisible && (view?.team?.members.length ?? 0) > 0 ? ['team' as const] : []),
+    ...(workflowVisible && (view?.workflow?.memberCount ?? 0) > 0 ? ['workflow' as const] : []),
+    ...(subagents.length > 0 ? ['subagent' as const] : []),
+  ]
   // The opened job's full-screen detail owns the transcript window (and the
   // keys) while set; it never coexists with an opened child transcript.
   const openJob = view?.openJob
@@ -1192,7 +1202,7 @@ export function TuiApp({
           onQuestionSkip={planReview !== undefined ? onPlanSkip : onQuestionSkip}
           onQuestionStep={planReview !== undefined ? () => {} : onQuestionStep}
           onQuestionTextChange={planReview !== undefined ? onPlanTextChange : onQuestionTextChange}
-          panelAvailable={subagents.length > 0 || (teamVisible && (view?.team?.members.length ?? 0) > 0) || workflowVisible || view?.status?.jobs !== undefined}
+          {...(panelTargets.length === 0 ? {} : { panelTargets })}
           commands={view?.commands ?? []}
           {...(view?.picker === undefined ? {} : { picker: view.picker })}
           {...(view?.status === undefined ? {} : { status: view.status })}

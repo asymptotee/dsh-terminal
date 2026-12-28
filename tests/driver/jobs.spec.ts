@@ -385,7 +385,7 @@ describe('jobs surfaces', () => {
     await test.ctx.fiber.dispose()
   })
 
-  it('joins the navigation ladder last and leaves on ↑ at the rung', async () => {
+  it('opens the navigation ladder at the jobs rung and leaves on ↑ at the top', async () => {
     const fake = fakeRegistry()
     fake.rows.push(runningJob('bash-5'), runningJob('bash-6'))
     const test = await bench({ jobs: fake.registry, afterPrompt: () => {} })
@@ -414,7 +414,31 @@ describe('jobs surfaces', () => {
     await test.ctx.fiber.dispose()
   })
 
-  it('prefers every other panel over the jobs ladder rung', async () => {
+  it('honors the visible panel the view hands onPanelOpen, skipping a hidden one', async () => {
+    const fake = fakeRegistry()
+    fake.rows.push(runningJob('bash-9'))
+    const test = await bench({
+      jobs: fake.registry,
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam'
+          ? { members: [{ id: 'm-1', name: 'lead', description: 'd', phase: 'active' }], tasks: [] }
+          : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    await settle()
+    // The view reported the team panel hidden by its linger and a visible
+    // jobs rung: the ladder holds only jobs, so ↓ goes there, not back into
+    // the hidden team.
+    test.handlers.onPanelOpen(['jobs'])
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBe(true)
+    expect(test.views.at(-1)?.teamSelected).toBeUndefined()
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('lands on the jobs rung first and moves down to the team panel', async () => {
     const fake = fakeRegistry()
     fake.rows.push(runningJob('bash-7'))
     const test = await bench({
@@ -427,10 +451,18 @@ describe('jobs surfaces', () => {
       afterPrompt: () => {},
     })
     await settle()
-    // With a team present, ↓ enters the team panel; jobs stay unfocused.
+    // The jobs segment renders above the team panel: ↓ enters the jobs rung
+    // first, and one more ↓ moves down onto the team panel.
     test.handlers.onPanelOpen()
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBe(true)
+    expect(test.views.at(-1)?.teamSelected).toBeUndefined()
+    test.handlers.onPanelMove(1)
     expect(test.views.at(-1)?.teamSelected).toBe(0)
     expect(test.views.at(-1)?.status?.jobs?.selected).toBeUndefined()
+    // ↑ from the lead row moves back onto the jobs rung, not the input.
+    test.handlers.onPanelMove(-1)
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBe(true)
+    expect(test.views.at(-1)?.teamSelected).toBeUndefined()
     // The footer's jobs segment still counts the live job.
     expect(test.views.at(-1)?.status?.jobs?.segments).toEqual([{ word: 'shell', count: 1 }])
     test.handlers.onExit()
