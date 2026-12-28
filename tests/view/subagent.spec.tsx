@@ -186,6 +186,33 @@ describe('subagent panel', () => {
     expect(frame).not.toContain('Agent Team ·')
   })
 
+  it('stops ↓ from reopening the team panel once it has hidden', async () => {
+    const team: TeamPanelInfo = {
+      members: [{ name: 'lead', description: 'lead', phase: 'active' }],
+      tasks: [{ subject: 'done thing', status: 'completed', ownerName: 'lead', blocked: false }],
+    }
+    const onPanelOpen = vi.fn()
+    const app = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={{ ...noopHandlers(), onPanelOpen }}
+        completedLingerMs={40}
+        view={{ team }}
+      />,
+    )
+    await settled(10)
+    // While the panel is up, ↓ still enters it.
+    app.stdin.write('\x1b[B')
+    await settled()
+    expect(onPanelOpen).toHaveBeenCalledTimes(1)
+    onPanelOpen.mockClear()
+    await settled(200)
+    expect(app.lastFrame() ?? '').not.toContain('Agent Team ·')
+    app.stdin.write('\x1b[B')
+    await settled()
+    expect(onPanelOpen).not.toHaveBeenCalled()
+  })
+
   it('keeps the panel while a teammate is still resident even if every task is done', async () => {
     // A finished board with a live member is not the end of the team: the row
     // still carries a live clock, so hiding it would drop a running worker.

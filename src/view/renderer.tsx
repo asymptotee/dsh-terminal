@@ -1192,7 +1192,7 @@ export function TuiApp({
           onQuestionSkip={planReview !== undefined ? onPlanSkip : onQuestionSkip}
           onQuestionStep={planReview !== undefined ? () => {} : onQuestionStep}
           onQuestionTextChange={planReview !== undefined ? onPlanTextChange : onQuestionTextChange}
-          panelAvailable={subagents.length > 0 || (view?.team?.members.length ?? 0) > 0 || workflowVisible || view?.status?.jobs !== undefined}
+          panelAvailable={subagents.length > 0 || (teamVisible && (view?.team?.members.length ?? 0) > 0) || workflowVisible || view?.status?.jobs !== undefined}
           commands={view?.commands ?? []}
           {...(view?.picker === undefined ? {} : { picker: view.picker })}
           {...(view?.status === undefined ? {} : { status: view.status })}
