@@ -631,14 +631,14 @@ export function TuiApp({
   const subagents = view?.subagents ?? []
   const opened = view?.openSubagent
   // The panels `↓` walks, top to bottom as they render: the status bar's
-  // jobs rung first, then the panel priority order (team > workflow >
-  // subagent), each gated on the visibility the view computed — a settled
-  // team or workflow it has hidden is not in the ladder at all.
+  // jobs rung first, then subagent > team > workflow, each gated on the
+  // visibility the view computed — a settled team or workflow it has hidden
+  // is not in the ladder at all.
   const panelTargets: readonly PanelOpenTarget[] = [
     ...(view?.status?.jobs !== undefined ? ['jobs' as const] : []),
+    ...(subagents.length > 0 ? ['subagent' as const] : []),
     ...(teamVisible && (view?.team?.members.length ?? 0) > 0 ? ['team' as const] : []),
     ...(workflowVisible && (view?.workflow?.memberCount ?? 0) > 0 ? ['workflow' as const] : []),
-    ...(subagents.length > 0 ? ['subagent' as const] : []),
   ]
   // The opened job's full-screen detail owns the transcript window (and the
   // keys) while set; it never coexists with an opened child transcript.
@@ -1257,18 +1257,10 @@ export function TuiApp({
           <>
             {/* The read-only child's identity now rides its own input box's
                 dim note at the screen bottom — no separate header row. */}
-            {/* The workflow, roster, and team panels stay up in the child view
-                too: the main agent's world keeps moving while a transcript is
-                open. The workflow run leads — it is the most specific activity. */}
-            {workflowVisible
-              ? (
-                <WorkflowPanel
-                  info={view!.workflow!}
-                  selected={view?.workflowSelected}
-                  {...(opened === undefined ? {} : { openChildId: opened.childId })}
-                />
-              )
-              : null}
+            {/* The subagent, team, and workflow panels stay up in the child
+                view too: the main agent's world keeps moving while a
+                transcript is open. Their order matches the ↓ ladder top to
+                bottom: subagent, then team, then workflow. */}
             {subagents.length > 0
               ? (
                 <SubagentPanel
@@ -1283,6 +1275,15 @@ export function TuiApp({
                 <TeamPanel
                   team={view!.team!}
                   selected={view?.teamSelected}
+                  {...(opened === undefined ? {} : { openChildId: opened.childId })}
+                />
+              )
+              : null}
+            {workflowVisible
+              ? (
+                <WorkflowPanel
+                  info={view!.workflow!}
+                  selected={view?.workflowSelected}
                   {...(opened === undefined ? {} : { openChildId: opened.childId })}
                 />
               )

@@ -1863,7 +1863,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
   // that is disposing.
   let exiting = false
   // The panel ladder top to bottom, as the view renders it: the status bar's
-  // jobs rung sits above the panels (team > workflow > subagent), and each
+  // jobs rung sits above the panels (subagent > team > workflow), and each
   // rung is present only while it has rows to cursor. A hidden settled board
   // is not in the ladder.
   function rungAvailable(rung: PanelOpenTarget): boolean {
@@ -1878,7 +1878,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
     }
   }
   function panelLadder(): PanelOpenTarget[] {
-    return (['jobs', 'team', 'workflow', 'subagent'] as const).filter(rungAvailable)
+    return (['jobs', 'subagent', 'team', 'workflow'] as const).filter(rungAvailable)
   }
   /** The rung `step` places away from `from` in the ladder, or undefined at
    *  an end (or when `from` is not in the ladder). */
@@ -2070,7 +2070,7 @@ export async function run(ctx: Context, config: Config, io: TuiIo, renderer: Tui
       // The view hands the visible ladder (top to bottom); a direct caller
       // without one uses the driver's own ladder. ↓ enters the topmost
       // available rung: the status bar's jobs segment comes first, then the
-      // panels (team > workflow > subagent). The first row is selected when
+      // panels (subagent > team > workflow). The first row is selected when
       // the rung has no cursor yet, so dropping into navigation from an open
       // child starts on that child's own row.
       const ladder = targets === undefined ? panelLadder() : targets.filter(rungAvailable)

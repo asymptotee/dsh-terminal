@@ -13,7 +13,7 @@ export type ApprovalChoice = 'allow' | 'reject' | 'cancel'
 
 /** One panel in the `↓` ladder, as the view actually renders it. The order
  *  matches the screen top to bottom: the status bar's jobs rung sits above
- *  the workflow/subagent/team panels, and a settled team or workflow the view
+ *  the subagent/team/workflow panels, and a settled team or workflow the view
  *  has hidden is not in the ladder at all. */
 export type PanelOpenTarget = 'jobs' | 'team' | 'workflow' | 'subagent'
 

@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { bench } from '../helpers/bench.ts'
 
 describe('jobs surfaces', () => {
@@ -465,6 +466,61 @@ describe('jobs surfaces', () => {
     expect(test.views.at(-1)?.teamSelected).toBeUndefined()
     // The footer's jobs segment still counts the live job.
     expect(test.views.at(-1)?.status?.jobs?.segments).toEqual([{ word: 'shell', count: 1 }])
+    test.handlers.onExit()
+    await test.exited
+    await test.ctx.fiber.dispose()
+  })
+
+  it('walks all four rungs top-down: jobs, subagent, team, workflow', async () => {
+    const fake = fakeRegistry()
+    fake.rows.push(runningJob('bash-11'))
+    const test = await bench({
+      jobs: fake.registry,
+      sessionProjections: {
+        stateOf: (_session: unknown, key: string) => key === 'agentTeam'
+          ? { members: [{ id: 'm-1', name: 'lead', description: 'd', phase: 'active' }], tasks: [] }
+          : undefined,
+      },
+      afterPrompt: () => {},
+    })
+    const main = test.agent.session
+    // An ordinary background subagent row.
+    const subagent = test.ctx.sessions.create(SessionId('child-1'), {
+      meta: { parentSession: main.id, origin: 'subagent' },
+    })
+    subagent.append('subagent/descriptor', { version: 2, mode: 'continuable', provider: 'spawn', label: 'runner' })
+    // A durable workflow run with one member (excluded from the roster).
+    const appendRaw = main.append as unknown as (type: string, data: unknown) => void
+    appendRaw.call(main, 'tool-workflow/run-start', { runId: 'wf-1', name: 'audit' })
+    appendRaw.call(main, 'tool-workflow/agent-start', { runId: 'wf-1', seq: 1, label: 'check', childId: 'wf-child-1' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    test.handlers.onPanelOpen()
+    // The ladder matches the render order: jobs sits above the subagent
+    // panel, then the team panel, then the workflow panel at the bottom.
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBe(true)
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.subagentSelected).toBe(0)
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBeUndefined()
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.subagentSelected).toBe(1)
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.teamSelected).toBe(0)
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.teamSelected).toBe(1)
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.workflowSelected).toBe(1)
+    // ↓ past the bottom rung stays put.
+    test.handlers.onPanelMove(1)
+    expect(test.views.at(-1)?.workflowSelected).toBe(1)
+    // ↑ walks the ladder back up: workflow → team → subagent → jobs → input.
+    test.handlers.onPanelMove(-1)
+    expect(test.views.at(-1)?.teamSelected).toBe(0)
+    test.handlers.onPanelMove(-1)
+    expect(test.views.at(-1)?.subagentSelected).toBe(0)
+    test.handlers.onPanelMove(-1)
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBe(true)
+    test.handlers.onPanelMove(-1)
+    expect(test.views.at(-1)?.status?.jobs?.selected).toBeUndefined()
     test.handlers.onExit()
     await test.exited
     await test.ctx.fiber.dispose()

@@ -24,12 +24,45 @@ describe('subagent panel', () => {
   it('renders the main row and child rows below the status bar', () => {
     const { lastFrame } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={panelView()} />)
     const frame = lastFrame() ?? ''
+    // The panel header names the roster and the count of direct subagents
+    // (excluding the main row, which is not a subagent).
+    expect(frame).toContain('Subagents · 1 member')
     // No child open: the main view is the current one, so main wears the ●.
     expect(frame).toContain('● main')
     expect(frame).toContain('◯ 调研包结构')
     expect(frame).toContain('grep(pattern)')
     expect(frame).toContain('1m 26s')
     expect(frame).toContain('↓ 11.1k tokens')
+  })
+
+  it('separates the subagent and team panels with a blank row', () => {
+    const { lastFrame } = renderApp(
+      <TuiApp
+        state={state([])}
+        handlers={noopHandlers()}
+        view={panelView({
+          team: {
+            members: [
+              { name: 'lead', description: 'lead', phase: 'active' },
+              { name: 'team-alpha', description: 'a', phase: 'active' },
+            ],
+            tasks: [],
+          },
+        })}
+      />,
+    )
+    const rows = (lastFrame() ?? '').split('\n')
+    const subRow = rows.findIndex(row => row.includes('调研包结构'))
+    const teamHeader = rows.findIndex(row => row.includes('Agent Team · 3 members'))
+    expect(subRow).toBeGreaterThan(-1)
+    expect(teamHeader).toBeGreaterThan(subRow)
+    // Exactly one blank row between the last subagent row and the team header.
+    expect(rows[teamHeader - 1]?.trim()).toBe('')
+    expect(rows[teamHeader - 2]?.trim()).not.toBe('')
+    // The subagent panel opens with its own header directly above the main row.
+    const subHeader = rows.findIndex(row => row.includes('Subagents · 1 member'))
+    expect(subHeader).toBeGreaterThan(-1)
+    expect(rows[subHeader + 1]).toContain('● main')
   })
 
   it('hides the panel when there are no unfinished subagents', () => {
@@ -263,6 +296,49 @@ describe('subagent panel', () => {
     inPanel.stdin.write('\x1b[B')
     await settled()
     expect(onPanelMove).toHaveBeenLastCalledWith(1, ['jobs', 'team'])
+  })
+
+  it('orders the four visible rungs as jobs, subagent, team, workflow — both on screen and in the ladder', async () => {
+    const onPanelOpen = vi.fn()
+    const team = { members: [{ name: 'lead', description: 'lead', phase: 'active' }], tasks: [] }
+    const status = { model: 'm', cwd: '/w', mode: 'workspace-write', jobs: { segments: [{ word: 'shell', count: 1 }] } }
+    const subagents = [{
+      childId: 'child-1',
+      label: '普通子代理',
+      activity: 'grep',
+      startedAt: Date.now() - 5_000,
+      outputTokens: 100,
+      fading: false,
+    }]
+    const workflow = {
+      runs: [{
+        id: 'wf-1',
+        name: 'r',
+        status: 'running' as const,
+        phases: [{ key: 'missing', members: [{ seq: 1, label: 'wf-member', childId: 'c-1', status: 'running' as const }] }],
+      }],
+      memberCount: 1,
+    }
+    const { stdin, lastFrame } = renderApp(<TuiApp
+      state={state([])}
+      handlers={{ ...noopHandlers(), onPanelOpen }}
+      viewportRows={30}
+      viewportColumns={100}
+      view={{ team, status, subagents, workflow }}
+    />)
+    const frame = lastFrame() ?? ''
+    // The screen top-to-bottom order matches the ladder handed to the driver.
+    const shellAt = frame.indexOf('1 shell')
+    const subagentAt = frame.indexOf('普通子代理')
+    const teamAt = frame.indexOf('Agent Team ·')
+    const workflowAt = frame.indexOf('Workflow (r)')
+    expect(shellAt).toBeGreaterThanOrEqual(0)
+    expect(subagentAt).toBeGreaterThan(shellAt)
+    expect(teamAt).toBeGreaterThan(subagentAt)
+    expect(workflowAt).toBeGreaterThan(teamAt)
+    stdin.write('\x1b[B')
+    await settled()
+    expect(onPanelOpen).toHaveBeenLastCalledWith(['jobs', 'subagent', 'team', 'workflow'])
   })
 
   it('keeps the panel while a teammate is still resident even if every task is done', async () => {

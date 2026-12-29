@@ -78,8 +78,11 @@ export function SubagentPanel({
   const visible = rows.slice(start, start + PANEL_MAX_ROWS)
   const hiddenAfter = rows.length - start - visible.length
   return (
-    <Box flexDirection="column">
-      {start > 0 ? <Text dimColor>  … {start} more</Text> : null}
+    <Box flexDirection="column" marginBottom={1}>
+      <Text>
+        {'  '}<Text color="#a5d8ff">Subagents</Text><Text dimColor> · {rows.length} {rows.length === 1 ? 'member' : 'members'}</Text>
+      </Text>
+      {start > 0 ? <Text dimColor>    … {start} more</Text> : null}
       {[undefined, ...visible].map((row, index) => {
         const isMain = row === undefined
         // The ❯ cursor follows the arrows; the ● stays on the row whose
@@ -98,13 +101,14 @@ export function SubagentPanel({
           : `${formatElapsed(Date.now() - row.startedAt)} · ↓ ${formatTokenCount(row.outputTokens)} tokens`
         // Clamp the activity so the row stays on one line with a clear gap
         // before the right-aligned elapsed/tokens: the smaller of (terminal
-        // width minus label/elapsed/spacing) and PANEL_ACTIVITY_RATIO of width.
-        const budget = Math.min(width - stringWidth(label) - stringWidth(elapsed) - 7, Math.floor(width * PANEL_ACTIVITY_RATIO))
+        // width minus indent/label/elapsed/spacing) and PANEL_ACTIVITY_RATIO
+        // of width.
+        const budget = Math.min(width - stringWidth(label) - stringWidth(elapsed) - 9, Math.floor(width * PANEL_ACTIVITY_RATIO))
         const activity = row !== undefined && row.activity !== undefined
           ? truncateToWidth(row.activity, Math.max(0, budget))
           : undefined
         return (
-          <Box key={isMain ? 'main' : row.childId}>
+          <Box key={isMain ? 'main' : row.childId} paddingLeft={2}>
             <Text>{isCursor ? <Text>❯</Text> : ' '}</Text>
             <Text> </Text>
             <Text>{emphasized ? <Text>{marker}</Text> : <Text dimColor>{marker}</Text>}</Text>
@@ -118,7 +122,7 @@ export function SubagentPanel({
           </Box>
         )
       })}
-      {hiddenAfter > 0 ? <Text dimColor>  … {hiddenAfter} more</Text> : null}
+      {hiddenAfter > 0 ? <Text dimColor>    … {hiddenAfter} more</Text> : null}
     </Box>
   )
 }

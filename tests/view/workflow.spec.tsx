@@ -364,7 +364,7 @@ describe('workflow panel', () => {
     expect(onPanelOpen).toHaveBeenCalledTimes(1)
   })
 
-  it('renders above the subagent roster and yields to an approval question', () => {
+  it('renders below the subagent roster and yields to an approval question', () => {
     const rows: readonly SubagentRow[] = [{
       childId: 'child-1',
       label: '普通子代理',
@@ -383,8 +383,8 @@ describe('workflow panel', () => {
     }
     const { lastFrame } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={view} />)
     const frame = lastFrame() ?? ''
-    // The workflow run leads the band, the roster follows below it.
-    expect(frame.indexOf('Workflow (r) · 1 members')).toBeLessThan(frame.indexOf('普通子代理'))
+    // The roster leads the band, the workflow run follows below it.
+    expect(frame.indexOf('普通子代理')).toBeLessThan(frame.indexOf('Workflow (r) · 1 members'))
     // An approval question owns the screen bottom: the panels wait it out.
     const approval = renderApp(<TuiApp
       state={state([])}
