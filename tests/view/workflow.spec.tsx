@@ -211,7 +211,7 @@ describe('workflow panel', () => {
     // same model/effort/cwd/context/permission rows the main view shows.
     expect(frame).toContain('this subagent does not accept new messages')
     expect(frame).not.toContain('█')
-    expect(frame).toContain('test-model · high · /workspace/repo · context: 12k/1000k (1%)')
+    expect(frame).toContain('test-model · high · /workspace/repo · context: 12k/1M (1%)')
     expect(frame).toContain('workspace-write')
   })
 

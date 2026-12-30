@@ -235,10 +235,14 @@ export function shortenCwd(cwd: string): string {
   return cwd.startsWith(home) ? `~${cwd.slice(home.length)}` : cwd
 }
 
-/** Compact token count: 63_000 -> `63k`, 786_400 -> `786.4k`. */
+/** Compact token count: 63_000 -> `63k`, 786_400 -> `786.4k`, 1_048_576 -> `1M`. */
 export function compactTokens(n: number): string {
   if (n < 1000) return String(n)
-  return `${parseFloat((n / 1000).toFixed(1))}k`
+  if (n >= 1_000_000) return `${parseFloat((n / 1_000_000).toFixed(1))}M`
+  const k = parseFloat((n / 1000).toFixed(1))
+  // 999_950 rounds to 1000k; promote it to the M unit so the value never reads
+  // as `1000k`.
+  return k < 1000 ? `${k}k` : `${parseFloat((n / 1_000_000).toFixed(1))}M`
 }
 
 /** `63k/786.4k (8%)` — used over the model window, with the fraction. */
