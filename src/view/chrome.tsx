@@ -77,7 +77,7 @@ export function StatusBar({
   const width = useTerminalWidth()
   const facts = `${status.model}${status.effort !== undefined ? ` · ${status.effort}` : ''}`
     + ` · ${shortenCwd(status.cwd)}`
-    + (status.context !== undefined ? ` · context: ${formatContext(status.context)}` : '')
+    + (status.context !== undefined ? ` · ${formatContext(status.context)}` : '')
   // The goal shares the session line only when both fit whole: a wrapped
   // context figure under a right-aligned clause reads as two unrelated
   // fragments. When it does not fit, the goal takes the row below, still

@@ -1434,7 +1434,7 @@ it('leaves a lone pipe line as plain text when no separator row follows', () => 
         }}
       />,
     )
-    expect(lastFrame()).toContain('context: 63k/786.4k (8%)')
+    expect(lastFrame()).toContain('63k/786.4k (8%)')
   })
 
   it('renders every frame appended into the stream', () => {

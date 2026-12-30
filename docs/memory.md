@@ -40,7 +40,7 @@ dsh 的记忆分为清晰的两层——短期记忆与长期记忆：
 
 - **数据来源**：`assistant/message` 事件的 `usage`（inputTokens + cacheReadTokens）
   给出最近一步的真实窗口占用；模型窗口上限经 LLM 服务的模型信息查询获得
-- **UI 呈现**：TUI 状态栏的 `context: <used>/<window> (<pct>%)`——用量比随每一步
+- **UI 呈现**：TUI 状态栏的 `<used>/<window> (<pct>%)`——用量比随每一步
   的报告刷新；窗口查询在后台进行，首帧不等待它
 - **KV cache 视角**：请求前缀的稳定性决定缓存复用——指令注入等机制都刻意设计为
   「append-only、不破坏已缓存前缀」（见 3.2）

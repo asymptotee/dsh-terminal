@@ -21,7 +21,7 @@ describe('goal line', () => {
   const longStatus = {
     model: 'DeepSeek V4.1 Flash (1017)',
     effort: 'high',
-    cwd: '/home/zhangxu/claude_workspace/test',
+    cwd: '/home/zhangxu/claude_workspace/test/project',
     mode: 'workspace-write' as const,
     context: { used: 21_600, window: 800_000 },
   }
@@ -56,7 +56,7 @@ describe('goal line', () => {
   it('takes the row below, still flush right, when the session facts fill it', () => {
     const { lastFrame } = renderApp(<TuiApp state={state([])} handlers={noopHandlers()} view={{ goal: goal(), status: longStatus }} />)
     const rows = (lastFrame() ?? '').split('\n')
-    const factsRow = rows.findIndex(row => row.includes('context:'))
+    const factsRow = rows.findIndex(row => row.includes('21.6k/800k'))
     const goalRow = rows.findIndex(row => row.includes('goal is ongoing'))
     // The goal never wraps the facts: it moves to its own row instead.
     expect(rows[factsRow]).toContain('(3%)')
